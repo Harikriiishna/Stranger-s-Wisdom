@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect } from 'react';
 import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { useQueryClient } from '@tanstack/react-query';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, isFirestoreOfflineError, OperationType } from '../lib/firebase';
 import { useAuth } from './AuthContext';
 
 interface RealtimeContextValue {
@@ -35,6 +35,7 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
         queryClient.invalidateQueries({ queryKey: ['my-questions'] });
       },
       (error) => {
+        if (isFirestoreOfflineError(error)) return;
         handleFirestoreError(error, OperationType.LIST, path);
       }
     );
@@ -54,6 +55,7 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
         queryClient.invalidateQueries({ queryKey: ['notifications'] });
       },
       (error) => {
+        if (isFirestoreOfflineError(error)) return;
         handleFirestoreError(error, OperationType.LIST, notifPath);
       }
     );
@@ -71,6 +73,7 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
         queryClient.invalidateQueries({ queryKey: ['one-voice'] });
       },
       (error) => {
+        if (isFirestoreOfflineError(error)) return;
         handleFirestoreError(error, OperationType.LIST, ovPath);
       }
     );

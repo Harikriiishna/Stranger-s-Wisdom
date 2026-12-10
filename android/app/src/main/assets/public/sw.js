@@ -87,7 +87,7 @@ define(['./workbox-5d155c7a'], (function (workbox) { 'use strict';
     "revision": "6c389396e216a5ffba39daa37aa20331"
   }, {
     "url": "index.html",
-    "revision": "e9a3f22dcafffd551aa43b3e39f255b3"
+    "revision": "b2231448ffdae3d93e7041954a4f7e04"
   }, {
     "url": "icon.svg",
     "revision": "a79974acdb2203c96b4f74b83df1d66b"
@@ -107,10 +107,10 @@ define(['./workbox-5d155c7a'], (function (workbox) { 'use strict';
     "url": "src/assets/images/collection_harbor_1795241588125.jpg",
     "revision": "547427cc6371631d7f83f296abfe8f90"
   }, {
-    "url": "assets/index-YmySzZ4v.js",
+    "url": "assets/index-DGUVUkny.css",
     "revision": null
   }, {
-    "url": "assets/index-D-tBYcrH.css",
+    "url": "assets/index-D925wEHF.js",
     "revision": null
   }, {
     "url": "apple-touch-icon.png",

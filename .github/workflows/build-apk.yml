@@ -4,30 +4,14 @@ on:
   push:
     branches:
       - main
-    tags:
-      - "v*"
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: "Optional version tag to publish a GitHub Release (e.g. v1.0.0)"
-        required: false
-        type: string
-      prerelease:
-        description: "Mark GitHub Release as a pre-release"
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: write
 
-concurrency:
-  group: android-apk-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  build-apk:
-    name: Build & Release APK
+  build:
+    name: Build and Release Android APK
     runs-on: ubuntu-latest
 
     steps:
@@ -44,317 +28,213 @@ jobs:
       - name: Install dependencies
         run: |
           if [ -f package-lock.json ]; then
-            npm ci
+            npm ci --legacy-peer-deps
           else
-            npm install --no-audit --no-fund
+            npm install --no-audit --no-fund --legacy-peer-deps
           fi
 
       - name: Typecheck TypeScript
         run: npm run lint
 
-      - name: Build web bundle & sync Capacitor Android
-        env:
-          VITE_API_ORIGIN: ${{ vars.VITE_API_ORIGIN }}
+      - name: Build web assets and sync Capacitor
         run: |
           npm run build
           npx cap sync android
 
-      - name: Resolve Android version metadata
-        id: version
-        env:
-          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
-          INPUT_PRERELEASE: ${{ inputs.prerelease }}
-          GITHUB_RUN_NUMBER_VAL: ${{ github.run_number }}
-        run: |
-          TAG_NAME=""
-          IS_RELEASE_TAG="false"
-          IS_PRERELEASE="false"
-
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            TAG_NAME="$GITHUB_REF_NAME"
-            IS_RELEASE_TAG="true"
-          elif [ -n "$INPUT_RELEASE_TAG" ]; then
-            if ! [[ "$INPUT_RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-              echo "Error: release_tag must match semver tag format like v1.0.0 (got: $INPUT_RELEASE_TAG)"
-              exit 1
-            fi
-            TAG_NAME="$INPUT_RELEASE_TAG"
-            IS_RELEASE_TAG="true"
-          fi
-
-          if [ "$IS_RELEASE_TAG" = "true" ]; then
-            VERSION_NAME="${TAG_NAME#v}"
-            CORE_VER="${VERSION_NAME%%-*}"
-            IFS='.' read -r MAJOR MINOR PATCH <<< "$CORE_VER"
-            VERSION_CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
-            if [ "$VERSION_CODE" -lt 1 ]; then
-              VERSION_CODE="$GITHUB_RUN_NUMBER_VAL"
-            fi
-            if [[ "$VERSION_NAME" == *-* ]] || [ "$INPUT_PRERELEASE" = "true" ]; then
-              IS_PRERELEASE="true"
-            fi
-          else
-            VERSION_NAME="0.0.0-dev.${GITHUB_RUN_NUMBER_VAL}"
-            VERSION_CODE="$GITHUB_RUN_NUMBER_VAL"
-          fi
-
-          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
-          echo "is_release_tag=${IS_RELEASE_TAG}" >> "$GITHUB_OUTPUT"
-          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
-          echo "Resolved versionCode=${VERSION_CODE}, versionName=${VERSION_NAME}, isReleaseTag=${IS_RELEASE_TAG}"
-
-      - name: Setup Java 21
+      - name: Set up Temurin Java 17
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
-          java-version: "21"
+          java-version: "17"
 
-      - name: Setup Android SDK & accept licenses
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK licenses
+      - name: Verify Java environment
         run: |
-          if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          echo "=== Java Version ==="
+          java -version
+          echo "JAVA_HOME is: $JAVA_HOME"
+          if [ -z "$JAVA_HOME" ]; then
+            echo "Error: JAVA_HOME is not set."
+            exit 1
           fi
+          JAVA_VER_OUTPUT="$(java -version 2>&1)"
+          DETECTED_MAJOR="$(echo "$JAVA_VER_OUTPUT" | sed -nE 's/.*version "([0-9]+).*/\1/p' | head -n 1)"
+          echo "Detected Java Major Version: $DETECTED_MAJOR"
+          if [ -z "$DETECTED_MAJOR" ]; then
+            echo "Error: Unable to detect active Java major version."
+            exit 1
+          fi
+          if [ "$DETECTED_MAJOR" -lt 17 ]; then
+            echo "Error: Java version must be 17 or higher (detected: $DETECTED_MAJOR)."
+            exit 1
+          fi
+          echo "Java environment verified successfully: Java $DETECTED_MAJOR (>= 17)."
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
 
-      - name: Build debug APK
-        working-directory: android
-        env:
-          VERSION_CODE: ${{ steps.version.outputs.version_code }}
-          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+      - name: Create temporary debug keystore
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug \
-            -PversionCode="$VERSION_CODE" \
-            -PversionName="$VERSION_NAME" \
-            --stacktrace --no-daemon
-
-      - name: Verify debug APK output
-        run: |
-          DEBUG_APK="android/app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -s "$DEBUG_APK" ]; then
-            echo "Error: Expected debug APK not found or empty at $DEBUG_APK"
+          if [ -f "./debug.keystore" ]; then
+            echo "debug.keystore already exists at repository root."
+          else
+            echo "Generating temporary debug keystore..."
+            keytool -genkeypair \
+              -v \
+              -keystore ./debug.keystore \
+              -alias androiddebugkey \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass android \
+              -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          if [ ! -f "./debug.keystore" ]; then
+            echo "Error: Failed to create ./debug.keystore"
             exit 1
           fi
-          mkdir -p release-assets
-          cp "$DEBUG_APK" release-assets/app-debug.apk
-          ls -lh release-assets/app-debug.apk
+          mkdir -p "$HOME/.android"
+          cp ./debug.keystore "$HOME/.android/debug.keystore"
+          mkdir -p android/app
+          cp ./debug.keystore android/app/debug.keystore
+          echo "Temporary debug keystore created and verified successfully."
 
-      - name: Build signed release APK (when signing secrets are configured)
-        id: release_apk
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          VERSION_CODE: ${{ steps.version.outputs.version_code }}
-          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+      - name: Build the debug APK
         run: |
-          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
-            echo "Android signing secrets are not all configured; skipping signed release APK."
-            echo "has_release_apk=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"
-          trap 'rm -f "$KEYSTORE_FILE"' EXIT
-          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"
-
-          if [ ! -s "$KEYSTORE_FILE" ]; then
-            echo "Error: Decoded release keystore is empty. Check ANDROID_KEYSTORE_BASE64."
-            exit 1
-          fi
-
+          echo "Building debug APK..."
           cd android
-          ./gradlew assembleRelease \
-            -PversionCode="$VERSION_CODE" \
-            -PversionName="$VERSION_NAME" \
-            -Pandroid.injected.signing.store.file="$KEYSTORE_FILE" \
-            -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
-            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
-            -Pandroid.injected.signing.key.password="$KEY_PASS" \
-            --stacktrace --no-daemon
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace --no-daemon
           cd ..
+          mkdir -p app/build/outputs/apk/debug
+          if [ -f "android/app/build/outputs/apk/debug/app-debug.apk" ]; then
+            cp android/app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/app-debug.apk
+          fi
 
-          RELEASE_APK="android/app/build/outputs/apk/release/app-release.apk"
-          if [ ! -s "$RELEASE_APK" ]; then
-            echo "Error: Signed release APK was not generated at $RELEASE_APK"
+      - name: Verify the APK
+        run: |
+          TARGET_APK="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$TARGET_APK" ]; then
+            echo "Error: $TARGET_APK is missing! Searching in app/build/outputs/apk and android/app/build/outputs/apk..."
+            find app/build/outputs/apk android/app/build/outputs/apk -name "*.apk" 2>/dev/null || true
             exit 1
           fi
-
-          APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --verbose "$RELEASE_APK"
+          if [ ! -s "$TARGET_APK" ]; then
+            echo "Error: $TARGET_APK exists but is empty (0 bytes)."
+            exit 1
           fi
-
-          cp "$RELEASE_APK" release-assets/app-release.apk
-          ls -lh release-assets/app-release.apk
-          echo "has_release_apk=true" >> "$GITHUB_OUTPUT"
-
-      - name: Generate SHA-256 checksums
-        run: |
-          (cd release-assets && sha256sum *.apk > SHA256SUMS.txt)
-          cat release-assets/SHA256SUMS.txt
+          if [[ "$TARGET_APK" != *.apk ]]; then
+            echo "Error: $TARGET_APK does not have .apk extension."
+            exit 1
+          fi
+          echo "APK verified successfully: $TARGET_APK ($(du -h "$TARGET_APK" | cut -f1))"
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: app-debug-apk
-          path: release-assets/app-debug.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
-      - name: Upload signed release APK artifact
-        if: steps.release_apk.outputs.has_release_apk == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-release-apk
-          path: release-assets/app-release.apk
-          if-no-files-found: error
-
-      - name: Upload SHA-256 checksums artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: apk-checksums
-          path: release-assets/SHA256SUMS.txt
-          if-no-files-found: error
-
-      - name: Publish versioned GitHub Release (tags & manual releases)
-        id: publish_tagged_release
-        if: steps.version.outputs.is_release_tag == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ steps.version.outputs.tag_name }}
-          VERSION_NAME: ${{ steps.version.outputs.version_name }}
-          VERSION_CODE: ${{ steps.version.outputs.version_code }}
-          IS_PRERELEASE: ${{ steps.version.outputs.is_prerelease }}
-          HAS_RELEASE_APK: ${{ steps.release_apk.outputs.has_release_apk }}
+      - name: Prepare APK release asset
+        id: prepare_asset
         run: |
-          {
-            echo "### Stranger's Wisdom Android APK (${TAG_NAME})"
-            echo ""
-            echo "- **Version Name:** \`${VERSION_NAME}\`"
-            echo "- **Version Code:** \`${VERSION_CODE}\`"
-            echo "- **Commit:** \`${GITHUB_SHA}\`"
-            if [ "$HAS_RELEASE_APK" = "true" ]; then
-              echo "- **Signed Release APK:** \`app-release.apk\` (recommended for installation)"
-            else
-              echo "- **Debug APK:** \`app-debug.apk\` (signing secrets not configured; installable for testing)"
-            fi
-            echo ""
-            echo "#### SHA-256 Checksums"
-            echo '```'
-            cat release-assets/SHA256SUMS.txt
-            echo '```'
-          } > release-notes.md
-
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" release-assets/*.apk release-assets/SHA256SUMS.txt --clobber
-            if [ "$IS_PRERELEASE" = "true" ]; then
-              gh release edit "$TAG_NAME" --prerelease --notes-file release-notes.md
-            else
-              gh release edit "$TAG_NAME" --latest --prerelease=false --notes-file release-notes.md
-            fi
-          else
-            EXTRA_FLAGS=(--target "$GITHUB_SHA")
-            if [ "$IS_PRERELEASE" = "true" ]; then
-              EXTRA_FLAGS+=(--prerelease)
-            else
-              EXTRA_FLAGS+=(--latest)
-            fi
-            gh release create "$TAG_NAME" release-assets/*.apk release-assets/SHA256SUMS.txt \
-              --title "Stranger's Wisdom ${TAG_NAME}" \
-              --notes-file release-notes.md \
-              "${EXTRA_FLAGS[@]}"
+          TEMP_DIR="$(mktemp -d "${RUNNER_TEMP}/apk-release-XXXXXX")"
+          ASSET_PATH="${TEMP_DIR}/app-debug.apk"
+          cp "app/build/outputs/apk/debug/app-debug.apk" "$ASSET_PATH"
+          if [ ! -s "$ASSET_PATH" ]; then
+            echo "Error: Prepared release asset at $ASSET_PATH is missing or empty."
+            exit 1
           fi
+          echo "apk_path=${ASSET_PATH}" >> "$GITHUB_OUTPUT"
+          echo "Release asset prepared at: $ASSET_PATH"
 
-      - name: Update rolling latest-apk pre-release (main branch builds)
-        id: publish_rolling_release
-        if: steps.version.outputs.is_release_tag != 'true' && github.event_name != 'pull_request'
+      - name: Publish APK to GitHub Releases
+        id: publish_release
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION_NAME: ${{ steps.version.outputs.version_name }}
-          VERSION_CODE: ${{ steps.version.outputs.version_code }}
-          HAS_RELEASE_APK: ${{ steps.release_apk.outputs.has_release_apk }}
+          APK_PATH: ${{ steps.prepare_asset.outputs.apk_path }}
         run: |
-          TAG_NAME="latest-apk"
-          {
-            echo "### Rolling Android APK Build"
-            echo ""
-            echo "Automated build from \`${GITHUB_REF_NAME}\` (\`${GITHUB_SHA}\`)."
-            echo "- **Version:** \`${VERSION_NAME}\` (\`versionCode ${VERSION_CODE}\`)"
-            if [ "$HAS_RELEASE_APK" = "true" ]; then
-              echo "- **Signed Release APK:** \`app-release.apk\`"
-            fi
-            echo "- **Debug APK:** \`app-debug.apk\`"
-            echo ""
-            echo "#### SHA-256 Checksums"
-            echo '```'
-            cat release-assets/SHA256SUMS.txt
-            echo '```'
-          } > rolling-notes.md
+          echo "Checking GitHub CLI version..."
+          gh --version
 
-          EXISTING_LATEST_TAG="$(gh release view --json tagName -q .tagName 2>/dev/null || true)"
-          if [[ "$EXISTING_LATEST_TAG" == v* ]]; then
-            # Preserve existing versioned v* release as Latest
-            if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-              gh release upload "$TAG_NAME" release-assets/*.apk release-assets/SHA256SUMS.txt --clobber
-              gh release edit "$TAG_NAME" --prerelease --notes-file rolling-notes.md
-            else
-              gh release create "$TAG_NAME" release-assets/*.apk release-assets/SHA256SUMS.txt \
-                --title "Latest Development APK" \
-                --notes-file rolling-notes.md \
-                --target "$GITHUB_SHA" \
-                --prerelease
-            fi
-          else
-            # No v* release exists yet: mark latest-apk as Latest so /releases/latest/download/app-debug.apk works immediately
-            if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-              gh release upload "$TAG_NAME" release-assets/*.apk release-assets/SHA256SUMS.txt --clobber
-              gh release edit "$TAG_NAME" --latest --prerelease=false --notes-file rolling-notes.md
-            else
-              gh release create "$TAG_NAME" release-assets/*.apk release-assets/SHA256SUMS.txt \
-                --title "Latest Development APK" \
-                --notes-file rolling-notes.md \
-                --target "$GITHUB_SHA" \
-                --latest
-            fi
+          if [ ! -s "$APK_PATH" ]; then
+            echo "Error: Release asset is missing or empty at $APK_PATH"
+            exit 1
+          fi
+          FILENAME="$(basename "$APK_PATH")"
+          if [ "$FILENAME" != "app-debug.apk" ]; then
+            echo "Error: Release asset filename must be exactly app-debug.apk (got: $FILENAME)"
+            exit 1
           fi
 
-      - name: Report APK build summary
+          RELEASE_TAG="debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}"
+          RELEASE_TITLE="Debug APK Build #${{ github.run_number }}"
+          echo "Target Release Tag: $RELEASE_TAG"
+          echo "Target Release Title: $RELEASE_TITLE"
+
+          cat << 'EOF' > release_notes.md
+          ### Automated Debug APK Build
+
+          This is an automatically generated debug APK built by GitHub Actions.
+
+          - **Workflow Run Number:** #${{ github.run_number }}
+          - **Run Attempt:** #${{ github.run_attempt }}
+          - **Commit SHA:** `${{ github.sha }}`
+          - **Intended Use:** Testing and development verification
+          - **Signing:** Signed with temporary debug keystore (not a Play Store production release)
+
+          Download `app-debug.apk` directly from the assets below.
+          EOF
+
+          gh release create "$RELEASE_TAG" "$APK_PATH" \
+            --title "$RELEASE_TITLE" \
+            --notes-file release_notes.md \
+            --target "${{ github.sha }}" \
+            --latest
+
+          echo "release_published=true" >> "$GITHUB_OUTPUT"
+
+      - name: Report APK download result
+        if: always()
         env:
-          TAG_NAME: ${{ steps.version.outputs.tag_name }}
-          IS_RELEASE_TAG: ${{ steps.version.outputs.is_release_tag }}
-          VERSION_NAME: ${{ steps.version.outputs.version_name }}
-          VERSION_CODE: ${{ steps.version.outputs.version_code }}
-          HAS_RELEASE_APK: ${{ steps.release_apk.outputs.has_release_apk }}
-          TAGGED_OUTCOME: ${{ steps.publish_tagged_release.outcome }}
-          ROLLING_OUTCOME: ${{ steps.publish_rolling_release.outcome }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_OUTCOME: ${{ steps.publish_release.outcome }}
         run: |
-          {
-            echo "## Android APK Build Summary"
-            echo ""
-            echo "- **Version:** \`${VERSION_NAME}\` (\`versionCode ${VERSION_CODE}\`)"
-            if [ "$HAS_RELEASE_APK" = "true" ]; then
-              echo "- **Artifacts uploaded:** \`app-debug-apk\`, \`app-release-apk\`, \`apk-checksums\`"
-            else
-              echo "- **Artifacts uploaded:** \`app-debug-apk\`, \`apk-checksums\`"
-            fi
-            if [ "$IS_RELEASE_TAG" = "true" ] && [ "$TAGGED_OUTCOME" = "success" ]; then
-              echo "- **GitHub Release:** Published tag \`${TAG_NAME}\`"
-              echo "- **Debug APK URL:** https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/app-debug.apk"
-              if [ "$HAS_RELEASE_APK" = "true" ]; then
-                echo "- **Signed Release APK URL:** https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/app-release.apk"
-              fi
-            elif [ "$ROLLING_OUTCOME" = "success" ]; then
-              echo "- **Rolling Pre-release:** https://github.com/${GITHUB_REPOSITORY}/releases/tag/latest-apk"
-            else
-              echo "- **Release upload skipped or failed:** Ensure **Settings → Actions → General → Workflow permissions** is set to **Read and write permissions**. APKs remain downloadable from the workflow artifacts above."
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "=========================================="
+          echo "       APK BUILD & DOWNLOAD SUMMARY       "
+          echo "=========================================="
+          
+          DIRECT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-debug.apk"
+
+          if [ "$RELEASE_OUTCOME" = "success" ]; then
+            RELEASE_TAG="debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}"
+            echo "GitHub Release published successfully!"
+            gh release view "$RELEASE_TAG" || true
+            echo "Release Tag: $RELEASE_TAG"
+            echo "Release Title: Debug APK Build #${{ github.run_number }}"
+            echo "Asset Filename: app-debug.apk"
+            echo "Direct APK URL: $DIRECT_URL"
+
+            {
+              echo "# DIRECT APK DOWNLOAD"
+              echo ""
+              echo "Direct APK download link:"
+              echo "[$DIRECT_URL]($DIRECT_URL)"
+              echo ""
+              echo "> Note: The GitHub Actions artifact \`app-debug-apk\` is also available as a backup."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "WARNING: GitHub Release publishing failed or was skipped."
+            echo "However, the APK build succeeded and the artifact 'app-debug-apk' remains available for download from this workflow run."
+            {
+              echo "# APK Build Completed"
+              echo ""
+              echo "The debug APK was built successfully. The GitHub Actions artifact \`app-debug-apk\` is available for download."
+              echo ""
+              echo "Release publishing could not be completed. Please ensure **Settings → Actions → General → Workflow permissions** is set to **Read and write permissions**."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

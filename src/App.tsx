@@ -29,6 +29,7 @@ import { OneVoicePage, PerspectivePage } from './pages/OneVoiceAndPerspectivePag
 import { QuestionDetailsPage } from './pages/QuestionDetailsPage';
 import { SavedAndCollectionsPage } from './pages/SavedAndCollectionsPage';
 import { SemgrepWorkbenchPage } from './pages/SemgrepWorkbenchPage';
+import { WorkspacePage } from './pages/WorkspacePage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -37,7 +38,7 @@ const queryClient = new QueryClient({
       retry: (failureCount, error) => {
         if (
           error instanceof ApiError &&
-          (error.status === 0 || error.status === 408)
+          (error.status === 0 || error.status === 408 || error.status === 503)
         ) {
           return false;
         }
@@ -90,6 +91,23 @@ export default function App() {
                 <Route path="/help" element={<HelpSupportPage />} />
                 <Route path="/moderation" element={<ModerationDashboardPage />} />
                 <Route path="/security" element={<SemgrepWorkbenchPage />} />
+                <Route path="/workspace" element={<WorkspacePage />} />
+                <Route
+                  path="/workspace/calendar"
+                  element={<WorkspacePage defaultTab="calendar" />}
+                />
+                <Route
+                  path="/workspace/tasks"
+                  element={<WorkspacePage defaultTab="tasks" />}
+                />
+                <Route
+                  path="/workspace/forms"
+                  element={<WorkspacePage defaultTab="forms" />}
+                />
+                <Route
+                  path="/workspace/chat"
+                  element={<WorkspacePage defaultTab="chat" />}
+                />
                 <Route path="*" element={<Navigate to="/home" replace />} />
               </Routes>
               </BrowserRouter>

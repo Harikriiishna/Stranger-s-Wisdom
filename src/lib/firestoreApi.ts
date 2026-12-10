@@ -14,8 +14,18 @@ import {
   writeBatch,
   type DocumentData,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from './firebase';
-import { readOfflineFallback, recordCacheableResponse } from './offlineCache';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isFirestoreOfflineError,
+  OperationType,
+} from './firebase';
+import {
+  readOfflineFallback,
+  readOfflineSession,
+  recordCacheableResponse,
+} from './offlineCache';
 import {
   analyzeContentSafety,
   ANSWER_TYPES,
@@ -65,7 +75,26 @@ function tsToIso(val: unknown): string {
 }
 
 function isOfflineNow(): boolean {
-  return typeof navigator !== 'undefined' && !navigator.onLine;
+  return (
+    typeof window !== 'undefined' &&
+    typeof navigator !== 'undefined' &&
+    navigator.onLine === false
+  );
+}
+
+function handleFirestoreOrOffline(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+  offlineMessage = 'You appear to be offline right now. Please reconnect and try again.'
+): never {
+  if (error instanceof ApiError) {
+    throw error;
+  }
+  if (isFirestoreOfflineError(error)) {
+    throw new ApiError(offlineMessage, 503);
+  }
+  handleFirestoreError(error, operationType, path);
 }
 
 function requireSignedInUser(): User {
@@ -194,17 +223,27 @@ async function fetchUserContextSets(uid: string | null): Promise<{
     return { savedQuestionIds, savedAnswerIds, userReactionsMap, hiddenQuestionIds };
   }
 
-  try {
-    const [sqSnap, saSnap, rxSnap, userSnap] = await Promise.all([
-      getDocs(query(collection(db, 'users', uid, 'savedQuestions'), limit(100))),
-      getDocs(query(collection(db, 'users', uid, 'savedAnswers'), limit(100))),
-      getDocs(query(collection(db, 'users', uid, 'reactions'), limit(200))),
-      getDoc(doc(db, 'users', uid)),
-    ]);
+  const [sqRes, saRes, rxRes, userRes] = await Promise.allSettled([
+    getDocs(query(collection(db, 'users', uid, 'savedQuestions'), limit(100))),
+    getDocs(query(collection(db, 'users', uid, 'savedAnswers'), limit(100))),
+    getDocs(query(collection(db, 'users', uid, 'reactions'), limit(200))),
+    getDoc(doc(db, 'users', uid)),
+  ]);
 
-    sqSnap.forEach((d) => savedQuestionIds.add(d.id));
-    saSnap.forEach((d) => savedAnswerIds.add(d.id));
-    rxSnap.forEach((d) => {
+  if (sqRes.status === 'fulfilled') {
+    sqRes.value.forEach((d) => savedQuestionIds.add(d.id));
+  } else if (!isFirestoreOfflineError(sqRes.reason)) {
+    handleFirestoreError(sqRes.reason, OperationType.LIST, `users/${uid}/savedQuestions`);
+  }
+
+  if (saRes.status === 'fulfilled') {
+    saRes.value.forEach((d) => savedAnswerIds.add(d.id));
+  } else if (!isFirestoreOfflineError(saRes.reason)) {
+    handleFirestoreError(saRes.reason, OperationType.LIST, `users/${uid}/savedAnswers`);
+  }
+
+  if (rxRes.status === 'fulfilled') {
+    rxRes.value.forEach((d) => {
       const data = d.data();
       const aId = String(data.answerId || '');
       const rxType = String(data.reactionType || '');
@@ -213,14 +252,26 @@ async function fetchUserContextSets(uid: string | null): Promise<{
         userReactionsMap.get(aId)!.add(rxType);
       }
     });
-    if (userSnap.exists()) {
-      const hidden = userSnap.data()?.privacySettings?.hiddenQuestionIds;
+  } else if (!isFirestoreOfflineError(rxRes.reason)) {
+    handleFirestoreError(rxRes.reason, OperationType.LIST, `users/${uid}/reactions`);
+  }
+
+  if (userRes.status === 'fulfilled') {
+    if (userRes.value.exists()) {
+      const hidden = userRes.value.data()?.privacySettings?.hiddenQuestionIds;
       if (Array.isArray(hidden)) {
         for (const h of hidden) hiddenQuestionIds.add(String(h));
       }
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, `users/${uid}`);
+  } else if (isFirestoreOfflineError(userRes.reason)) {
+    const cachedSession = readOfflineSession();
+    if (cachedSession?.id === uid && Array.isArray(cachedSession.privacySettings?.hiddenQuestionIds)) {
+      for (const h of cachedSession.privacySettings.hiddenQuestionIds) {
+        hiddenQuestionIds.add(String(h));
+      }
+    }
+  } else {
+    handleFirestoreError(userRes.reason, OperationType.GET, `users/${uid}`);
   }
 
   return { savedQuestionIds, savedAnswerIds, userReactionsMap, hiddenQuestionIds };
@@ -242,9 +293,52 @@ export async function resolveUserRole(user: User): Promise<'member' | 'moderator
       if (role === 'admin' || role === 'moderator') return role;
     }
   } catch (error) {
+    if (isFirestoreOfflineError(error)) {
+      return 'member';
+    }
     handleFirestoreError(error, OperationType.GET, path);
   }
   return 'member';
+}
+
+function buildFallbackProfile(
+  firebaseUser: User,
+  fallbackTheme: ThemeMode,
+  role: 'member' | 'moderator' | 'admin'
+): UserProfile {
+  const cached = readOfflineSession();
+  if (cached && cached.id === firebaseUser.uid) {
+    return cached;
+  }
+  const rawAlias = clampString(
+    firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Quiet Listener',
+    BLUEPRINT_LIMITS.MAX_ALIAS
+  );
+  const safeAlias =
+    rawAlias.length >= BLUEPRINT_LIMITS.MIN_ALIAS ? rawAlias : 'Quiet Listener';
+
+  return {
+    id: firebaseUser.uid,
+    email: firebaseUser.email,
+    authProvider: 'google',
+    privateAlias: safeAlias,
+    role,
+    notificationSettings: {
+      answers: true,
+      oneVoice: true,
+      savedQuestions: true,
+      drafts: true,
+    },
+    privacySettings: {
+      keepActivityPrivate: true,
+      allowAnonymousReplies: true,
+      hiddenQuestionIds: [],
+      blockedQuestionIds: [],
+    },
+    theme: fallbackTheme,
+    accountStatus: 'active',
+    createdAt: new Date().toISOString(),
+  };
 }
 
 export async function ensureUserProfile(
@@ -253,14 +347,17 @@ export async function ensureUserProfile(
 ): Promise<UserProfile> {
   const uid = firebaseUser.uid;
   const userPath = `users/${uid}`;
+  const role = await resolveUserRole(firebaseUser);
+
   let snap;
   try {
     snap = await getDoc(doc(db, 'users', uid));
   } catch (error) {
+    if (isFirestoreOfflineError(error)) {
+      return buildFallbackProfile(firebaseUser, fallbackTheme, role);
+    }
     handleFirestoreError(error, OperationType.GET, userPath);
   }
-
-  const role = await resolveUserRole(firebaseUser);
 
   if (!snap.exists()) {
     const rawAlias = clampString(
@@ -297,6 +394,9 @@ export async function ensureUserProfile(
       await setDoc(doc(db, 'users', uid), newDoc);
       snap = await getDoc(doc(db, 'users', uid));
     } catch (error) {
+      if (isFirestoreOfflineError(error)) {
+        return buildFallbackProfile(firebaseUser, fallbackTheme, role);
+      }
       handleFirestoreError(error, OperationType.CREATE, userPath);
     }
   }
@@ -352,7 +452,7 @@ export const authApi = {
       batch.delete(doc(db, 'users', uid));
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
+      handleFirestoreOrOffline(error, OperationType.DELETE, `users/${uid}`);
     }
 
     try {
@@ -400,6 +500,17 @@ export const profileApi = {
       void recordCacheableResponse('/profile', payload);
       return payload;
     } catch (error) {
+      if (isFirestoreOfflineError(error)) {
+        const cached = await readOfflineFallback<{
+          profile: UserProfile;
+          stats: { questionsAsked: number; answersGiven: number; savedCount: number };
+        }>('/profile');
+        if (cached) return cached;
+        return {
+          profile,
+          stats: { questionsAsked: 0, answersGiven: 0, savedCount: 0 },
+        };
+      }
       handleFirestoreError(error, OperationType.LIST, `users/${uid}`);
     }
   },
@@ -446,7 +557,7 @@ export const profileApi = {
     try {
       await updateDoc(doc(db, 'users', uid), updates);
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, userPath);
+      handleFirestoreOrOffline(error, OperationType.UPDATE, userPath);
     }
 
     const profile = await ensureUserProfile(user);
@@ -477,7 +588,7 @@ export const profileApi = {
         collections: cSnap.docs.map((d) => d.data()),
       };
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, `users/${uid}`);
+      handleFirestoreOrOffline(error, OperationType.LIST, `users/${uid}`);
     }
   },
 };
@@ -522,6 +633,17 @@ export const questionsApi = {
       qDocs = qSnap.docs.map((d) => d.data());
       aDocs = aSnap.docs.map((d) => d.data());
     } catch (error) {
+      if (isFirestoreOfflineError(error)) {
+        const cached = await readOfflineFallback<{
+          featuredQuestion: QuestionCardItem | null;
+          unansweredQuestions: QuestionCardItem[];
+          wisdomFromStrangers: PerspectiveItem[];
+          differentPerspective: PerspectiveItem | null;
+          quietMoments: QuestionCardItem[];
+        }>('/home');
+        if (cached) return cached;
+        throw new ApiError('You appear to be offline right now. Reconnect to load fresh perspectives.', 503);
+      }
       handleFirestoreError(error, OperationType.LIST, 'questions');
     }
 
@@ -630,6 +752,16 @@ export const questionsApi = {
       );
       docs = snap.docs.map((d) => d.data());
     } catch (error) {
+      if (isFirestoreOfflineError(error)) {
+        const cached = await readOfflineFallback<{
+          questions: QuestionCardItem[];
+          total: number;
+          page: number;
+          totalPages: number;
+        }>(cacheKey);
+        if (cached) return cached;
+        throw new ApiError('You appear to be offline right now. Reconnect to browse questions.', 503);
+      }
       handleFirestoreError(error, OperationType.LIST, 'questions');
     }
 
@@ -723,6 +855,14 @@ export const questionsApi = {
     try {
       qSnap = await getDoc(doc(db, 'questions', id));
     } catch (error) {
+      if (isFirestoreOfflineError(error)) {
+        const cached = await readOfflineFallback<{
+          question: QuestionCardItem;
+          answers: AnswerItem[];
+        }>(`/questions/${id}`);
+        if (cached) return cached;
+        throw new ApiError('You appear to be offline and this question is not saved locally yet.', 503);
+      }
       handleFirestoreError(error, OperationType.GET, `questions/${id}`);
     }
 
@@ -745,7 +885,15 @@ export const questionsApi = {
       );
       aDocs = aSnap.docs.map((d) => d.data());
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, 'answers');
+      if (isFirestoreOfflineError(error)) {
+        const cached = await readOfflineFallback<{
+          question: QuestionCardItem;
+          answers: AnswerItem[];
+        }>(`/questions/${id}`);
+        if (cached) return cached;
+      } else {
+        handleFirestoreError(error, OperationType.LIST, 'answers');
+      }
     }
 
     const answers = aDocs
@@ -844,7 +992,7 @@ export const questionsApi = {
     try {
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `questions/${questionId}`);
+      handleFirestoreOrOffline(error, OperationType.CREATE, `questions/${questionId}`);
     }
 
     const nowIso = new Date().toISOString();
@@ -924,7 +1072,7 @@ export const questionsApi = {
     try {
       await updateDoc(doc(db, 'questions', id), updates);
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `questions/${id}`);
+      handleFirestoreOrOffline(error, OperationType.UPDATE, `questions/${id}`);
     }
 
     const detail = await questionsApi.getById(id);
@@ -941,7 +1089,7 @@ export const questionsApi = {
       batch.delete(doc(db, 'users', uid, 'savedQuestions', id));
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `questions/${id}`);
+      handleFirestoreOrOffline(error, OperationType.DELETE, `questions/${id}`);
     }
     return { ok: true };
   },
@@ -969,7 +1117,7 @@ export const questionsApi = {
     try {
       qSnap = await getDoc(doc(db, 'questions', id));
     } catch (error) {
-      handleFirestoreError(error, OperationType.GET, `questions/${id}`);
+      handleFirestoreOrOffline(error, OperationType.GET, `questions/${id}`);
     }
     if (!qSnap.exists()) throw new ApiError('Question not found.', 404);
     const q = qSnap.data();
@@ -986,7 +1134,7 @@ export const questionsApi = {
         createdAt: serverTimestamp(),
       });
     } catch (error) {
-      handleFirestoreError(
+      handleFirestoreOrOffline(
         error,
         OperationType.CREATE,
         `users/${uid}/savedQuestions/${id}`
@@ -1001,7 +1149,7 @@ export const questionsApi = {
     try {
       await deleteDoc(doc(db, 'users', uid, 'savedQuestions', id));
     } catch (error) {
-      handleFirestoreError(
+      handleFirestoreOrOffline(
         error,
         OperationType.DELETE,
         `users/${uid}/savedQuestions/${id}`
@@ -1041,7 +1189,7 @@ export const answersApi = {
     try {
       qSnap = await getDoc(doc(db, 'questions', questionId));
     } catch (error) {
-      handleFirestoreError(error, OperationType.GET, `questions/${questionId}`);
+      handleFirestoreOrOffline(error, OperationType.GET, `questions/${questionId}`);
     }
     if (!qSnap.exists()) throw new ApiError('Question not found.', 404);
 
@@ -1128,7 +1276,7 @@ export const answersApi = {
     try {
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `answers/${answerId}`);
+      handleFirestoreOrOffline(error, OperationType.CREATE, `answers/${answerId}`);
     }
 
     const nowIso = new Date().toISOString();
@@ -1165,7 +1313,7 @@ export const answersApi = {
     try {
       aSnap = await getDoc(doc(db, 'answers', id));
     } catch (error) {
-      handleFirestoreError(error, OperationType.GET, `answers/${id}`);
+      handleFirestoreOrOffline(error, OperationType.GET, `answers/${id}`);
     }
     if (!aSnap.exists()) throw new ApiError('Answer not found.', 404);
     const existing = aSnap.data();
@@ -1203,7 +1351,7 @@ export const answersApi = {
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `answers/${id}`);
+      handleFirestoreOrOffline(error, OperationType.UPDATE, `answers/${id}`);
     }
 
     const ctx = await fetchUserContextSets(uid);
@@ -1211,7 +1359,7 @@ export const answersApi = {
     try {
       updatedSnap = await getDoc(doc(db, 'answers', id));
     } catch (error) {
-      handleFirestoreError(error, OperationType.GET, `answers/${id}`);
+      handleFirestoreOrOffline(error, OperationType.GET, `answers/${id}`);
     }
     return {
       answer: mapAnswerDoc(
@@ -1232,7 +1380,7 @@ export const answersApi = {
       batch.delete(doc(db, 'users', uid, 'savedAnswers', id));
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `answers/${id}`);
+      handleFirestoreOrOffline(error, OperationType.DELETE, `answers/${id}`);
     }
     return { ok: true };
   },
@@ -1260,7 +1408,7 @@ export const answersApi = {
     try {
       [rxSnap, ansSnap] = await Promise.all([getDoc(rxRef), getDoc(ansRef)]);
     } catch (error) {
-      handleFirestoreError(error, OperationType.GET, `answers/${id}`);
+      handleFirestoreOrOffline(error, OperationType.GET, `answers/${id}`);
     }
 
     if (!ansSnap.exists()) throw new ApiError('Answer not found.', 404);
@@ -1295,7 +1443,7 @@ export const answersApi = {
     try {
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `answers/${id}`);
+      handleFirestoreOrOffline(error, OperationType.WRITE, `answers/${id}`);
     }
 
     let rxListSnap;
@@ -1308,7 +1456,7 @@ export const answersApi = {
         )
       );
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, `users/${uid}/reactions`);
+      handleFirestoreOrOffline(error, OperationType.LIST, `users/${uid}/reactions`);
     }
     const userReactions = rxListSnap.docs.map((d) => String(d.data().reactionType));
 
@@ -1326,7 +1474,7 @@ export const answersApi = {
     try {
       aSnap = await getDoc(doc(db, 'answers', id));
     } catch (error) {
-      handleFirestoreError(error, OperationType.GET, `answers/${id}`);
+      handleFirestoreOrOffline(error, OperationType.GET, `answers/${id}`);
     }
     if (!aSnap.exists()) throw new ApiError('Answer not found.', 404);
     const a = aSnap.data();
@@ -1344,7 +1492,7 @@ export const answersApi = {
         createdAt: serverTimestamp(),
       });
     } catch (error) {
-      handleFirestoreError(
+      handleFirestoreOrOffline(
         error,
         OperationType.CREATE,
         `users/${uid}/savedAnswers/${id}`
@@ -1359,7 +1507,7 @@ export const answersApi = {
     try {
       await deleteDoc(doc(db, 'users', uid, 'savedAnswers', id));
     } catch (error) {
-      handleFirestoreError(
+      handleFirestoreOrOffline(
         error,
         OperationType.DELETE,
         `users/${uid}/savedAnswers/${id}`
@@ -1387,6 +1535,11 @@ export const answersApi = {
       );
       docs = snap.docs.map((d) => d.data());
     } catch (error) {
+      if (isFirestoreOfflineError(error)) {
+        const cached = await readOfflineFallback<{ perspective: PerspectiveItem | null }>(cacheKey);
+        if (cached) return cached;
+        throw new ApiError('You appear to be offline right now. Reconnect to draw a new perspective.', 503);
+      }
       handleFirestoreError(error, OperationType.LIST, 'answers');
     }
 
@@ -1406,6 +1559,10 @@ export const answersApi = {
 
 export const myWisdomApi = {
   questions: async (): Promise<{ questions: QuestionCardItem[] }> => {
+    if (isOfflineNow()) {
+      const cached = await readOfflineFallback<{ questions: QuestionCardItem[] }>('/my/questions');
+      if (cached) return cached;
+    }
     const user = requireSignedInUser();
     const uid = user.uid;
     const ctx = await fetchUserContextSets(uid);
@@ -1417,13 +1574,23 @@ export const myWisdomApi = {
         .map((d) => mapQuestionDoc(d.data(), uid, ctx.savedQuestionIds))
         .filter((q) => q.status !== 'deleted')
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      return { questions };
+      const res = { questions };
+      void recordCacheableResponse('/my/questions', res);
+      return res;
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, 'questions');
+      if (isFirestoreOfflineError(error)) {
+        const cached = await readOfflineFallback<{ questions: QuestionCardItem[] }>('/my/questions');
+        if (cached) return cached;
+      }
+      handleFirestoreOrOffline(error, OperationType.LIST, 'questions');
     }
   },
 
   answers: async (): Promise<{ answers: AnswerItem[] }> => {
+    if (isOfflineNow()) {
+      const cached = await readOfflineFallback<{ answers: AnswerItem[] }>('/my/answers');
+      if (cached) return cached;
+    }
     const user = requireSignedInUser();
     const uid = user.uid;
     const ctx = await fetchUserContextSets(uid);
@@ -1435,13 +1602,25 @@ export const myWisdomApi = {
         .filter((d) => d.data().status !== 'deleted')
         .map((d) => mapAnswerDoc(d.data(), uid, ctx.savedAnswerIds, ctx.userReactionsMap))
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      return { answers };
+      const res = { answers };
+      void recordCacheableResponse('/my/answers', res);
+      return res;
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, 'answers');
+      if (isFirestoreOfflineError(error)) {
+        const cached = await readOfflineFallback<{ answers: AnswerItem[] }>('/my/answers');
+        if (cached) return cached;
+      }
+      handleFirestoreOrOffline(error, OperationType.LIST, 'answers');
     }
   },
 
   responsesReceived: async (): Promise<{ responses: PerspectiveItem[] }> => {
+    if (isOfflineNow()) {
+      const cached = await readOfflineFallback<{ responses: PerspectiveItem[] }>(
+        '/my/responses-received'
+      );
+      if (cached) return cached;
+    }
     const user = requireSignedInUser();
     const uid = user.uid;
     const ctx = await fetchUserContextSets(uid);
@@ -1453,9 +1632,17 @@ export const myWisdomApi = {
         .filter((d) => d.data().status === 'published' && d.data().authorId !== uid)
         .map((d) => mapPerspectiveDoc(d.data(), ctx.savedAnswerIds, ctx.userReactionsMap))
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      return { responses };
+      const res = { responses };
+      void recordCacheableResponse('/my/responses-received', res);
+      return res;
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, 'answers');
+      if (isFirestoreOfflineError(error)) {
+        const cached = await readOfflineFallback<{ responses: PerspectiveItem[] }>(
+          '/my/responses-received'
+        );
+        if (cached) return cached;
+      }
+      handleFirestoreOrOffline(error, OperationType.LIST, 'answers');
     }
   },
 
@@ -1471,6 +1658,12 @@ export const myWisdomApi = {
       createdAt: string;
     }>;
   }> => {
+    if (isOfflineNow()) {
+      const cached = await readOfflineFallback<Awaited<ReturnType<typeof myWisdomApi.oneVoice>>>(
+        '/my/one-voice'
+      );
+      if (cached) return cached;
+    }
     const user = requireSignedInUser();
     const uid = user.uid;
 
@@ -1516,9 +1709,17 @@ export const myWisdomApi = {
         }))
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
-      return { myRequests, waitingToAnswer };
+      const res = { myRequests, waitingToAnswer };
+      void recordCacheableResponse('/my/one-voice', res);
+      return res;
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, 'oneVoiceDeliveries');
+      if (isFirestoreOfflineError(error)) {
+        const cached = await readOfflineFallback<Awaited<ReturnType<typeof myWisdomApi.oneVoice>>>(
+          '/my/one-voice'
+        );
+        if (cached) return cached;
+      }
+      handleFirestoreOrOffline(error, OperationType.LIST, 'oneVoiceDeliveries');
     }
   },
 
@@ -1538,12 +1739,16 @@ export const myWisdomApi = {
       });
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `oneVoiceDeliveries/${deliveryId}`);
+      handleFirestoreOrOffline(error, OperationType.UPDATE, `oneVoiceDeliveries/${deliveryId}`);
     }
     return { ok: true };
   },
 
   drafts: async (): Promise<{ drafts: DraftItem[] }> => {
+    if (isOfflineNow()) {
+      const cached = await readOfflineFallback<{ drafts: DraftItem[] }>('/drafts');
+      if (cached) return cached;
+    }
     const user = requireSignedInUser();
     const uid = user.uid;
     try {
@@ -1562,9 +1767,15 @@ export const myWisdomApi = {
           };
         })
         .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-      return { drafts };
+      const res = { drafts };
+      void recordCacheableResponse('/drafts', res);
+      return res;
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, `users/${uid}/drafts`);
+      if (isFirestoreOfflineError(error)) {
+        const cached = await readOfflineFallback<{ drafts: DraftItem[] }>('/drafts');
+        if (cached) return cached;
+      }
+      handleFirestoreOrOffline(error, OperationType.LIST, `users/${uid}/drafts`);
     }
   },
 
@@ -1608,7 +1819,7 @@ export const myWisdomApi = {
         });
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `users/${uid}/drafts/${draftId}`);
+      handleFirestoreOrOffline(error, OperationType.WRITE, `users/${uid}/drafts/${draftId}`);
     }
 
     return {
@@ -1630,7 +1841,7 @@ export const myWisdomApi = {
     try {
       await deleteDoc(doc(db, 'users', uid, 'drafts', id));
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `users/${uid}/drafts/${id}`);
+      handleFirestoreOrOffline(error, OperationType.DELETE, `users/${uid}/drafts/${id}`);
     }
     return { ok: true };
   },
@@ -1722,7 +1933,11 @@ export const savedApi = {
       void recordCacheableResponse('/saved', result);
       return result;
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, `users/${uid}/savedAnswers`);
+      if (isFirestoreOfflineError(error)) {
+        const cached = await readOfflineFallback<Awaited<ReturnType<typeof savedApi.list>>>('/saved');
+        if (cached) return cached;
+      }
+      handleFirestoreOrOffline(error, OperationType.LIST, `users/${uid}/savedAnswers`);
     }
   },
 
@@ -1757,7 +1972,7 @@ export const savedApi = {
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `users/${uid}/collections/${colId}`);
+      handleFirestoreOrOffline(error, OperationType.CREATE, `users/${uid}/collections/${colId}`);
     }
 
     return {
@@ -1778,7 +1993,7 @@ export const savedApi = {
     try {
       await deleteDoc(doc(db, 'users', uid, 'collections', id));
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `users/${uid}/collections/${id}`);
+      handleFirestoreOrOffline(error, OperationType.DELETE, `users/${uid}/collections/${id}`);
     }
     return { ok: true };
   },
@@ -1805,7 +2020,7 @@ export const savedApi = {
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
-      handleFirestoreError(
+      handleFirestoreOrOffline(
         error,
         OperationType.UPDATE,
         `users/${uid}/collections/${collectionId}`
@@ -1832,7 +2047,7 @@ export const savedApi = {
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
-      handleFirestoreError(
+      handleFirestoreOrOffline(
         error,
         OperationType.UPDATE,
         `users/${uid}/collections/${collectionId}`
@@ -1844,6 +2059,13 @@ export const savedApi = {
 
 export const notificationsApi = {
   list: async (): Promise<{ notifications: NotificationItem[]; unreadCount: number }> => {
+    if (isOfflineNow()) {
+      const cached = await readOfflineFallback<{
+        notifications: NotificationItem[];
+        unreadCount: number;
+      }>('/notifications');
+      if (cached) return cached;
+    }
     const user = requireSignedInUser();
     const uid = user.uid;
     try {
@@ -1867,9 +2089,18 @@ export const notificationsApi = {
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
       const unreadCount = notifications.filter((n) => !n.readAt).length;
-      return { notifications, unreadCount };
+      const res = { notifications, unreadCount };
+      void recordCacheableResponse('/notifications', res);
+      return res;
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, `users/${uid}/notifications`);
+      if (isFirestoreOfflineError(error)) {
+        const cached = await readOfflineFallback<{
+          notifications: NotificationItem[];
+          unreadCount: number;
+        }>('/notifications');
+        if (cached) return cached;
+      }
+      handleFirestoreOrOffline(error, OperationType.LIST, `users/${uid}/notifications`);
     }
   },
 
@@ -1883,7 +2114,7 @@ export const notificationsApi = {
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
-      handleFirestoreError(
+      handleFirestoreOrOffline(
         error,
         OperationType.UPDATE,
         `users/${uid}/notifications/${id}`
@@ -1915,7 +2146,7 @@ export const notificationsApi = {
         await batch.commit();
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `users/${uid}/notifications`);
+      handleFirestoreOrOffline(error, OperationType.UPDATE, `users/${uid}/notifications`);
     }
     return { ok: true };
   },
@@ -1933,7 +2164,7 @@ export const notificationsApi = {
         await batch.commit();
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `users/${uid}/notifications`);
+      handleFirestoreOrOffline(error, OperationType.DELETE, `users/${uid}/notifications`);
     }
     return { ok: true };
   },
@@ -1974,7 +2205,7 @@ export const moderationApi = {
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `reports/${reportId}`);
+      handleFirestoreOrOffline(error, OperationType.CREATE, `reports/${reportId}`);
     }
 
     const showCrisisResources = reason === 'Self-harm concerns';
@@ -2084,7 +2315,7 @@ export const moderationApi = {
         history,
       };
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, 'reports');
+      handleFirestoreOrOffline(error, OperationType.LIST, 'reports');
     }
   },
 
@@ -2100,7 +2331,7 @@ export const moderationApi = {
     try {
       repSnap = await getDoc(doc(db, 'reports', reportId));
     } catch (error) {
-      handleFirestoreError(error, OperationType.GET, `reports/${reportId}`);
+      handleFirestoreOrOffline(error, OperationType.GET, `reports/${reportId}`);
     }
     if (!repSnap.exists()) throw new ApiError('Report not found.', 404);
     const rep = repSnap.data();
@@ -2158,7 +2389,7 @@ export const moderationApi = {
     try {
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `reports/${reportId}`);
+      handleFirestoreOrOffline(error, OperationType.WRITE, `reports/${reportId}`);
     }
     return { ok: true };
   },

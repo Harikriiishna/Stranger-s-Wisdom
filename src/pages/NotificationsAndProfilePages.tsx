@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Bell,
+  CalendarRange,
   Check,
   CheckCheck,
   ChevronRight,
@@ -408,6 +409,11 @@ export function ProfilePage() {
             { to: '/one-voice', label: 'One Voice Deliveries', icon: Bell },
             { to: '/settings', label: 'Settings & Account Security', icon: Shield },
             { to: '/privacy-safety', label: 'Privacy & Safety', icon: ShieldAlert },
+            {
+              to: '/workspace',
+              label: 'Google Workspace (Calendar, Tasks, Forms & Chat)',
+              icon: CalendarRange,
+            },
             { to: '/security', label: 'Code Scanner & Semgrep Workbench', icon: ShieldCheck },
             { to: '/help', label: 'Help & Support', icon: HelpCircle },
             ...(profile.role === 'moderator' || profile.role === 'admin'
