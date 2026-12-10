@@ -190,7 +190,7 @@ export function OneVoicePage() {
 }
 
 export function PerspectivePage() {
-  const { profile } = useAuth();
+  const { profile, authReady } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [seenIds, setSeenIds] = useState<string[]>([]);
@@ -203,6 +203,7 @@ export function PerspectivePage() {
       const res = await answersApi.randomPerspective(seenIds);
       return res;
     },
+    enabled: authReady,
   });
 
   const perspective = data?.perspective;

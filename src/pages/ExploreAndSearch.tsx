@@ -31,7 +31,7 @@ const SORT_OPTIONS = [
 
 export function ExplorePage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { profile } = useAuth();
+  const { profile, authReady } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -71,6 +71,7 @@ export function ExplorePage() {
         page,
         limit: 10,
       }),
+    enabled: authReady,
   });
 
   const saveMutation = useMutation({
@@ -299,7 +300,7 @@ function readStoredSearches(): string[] {
 }
 
 export function SearchPage() {
-  const { profile } = useAuth();
+  const { profile, authReady } = useAuth();
   const queryClient = useQueryClient();
   const [query, setQuery] = useState('');
   const [debounced, setDebounced] = useState('');
@@ -333,7 +334,7 @@ export function SearchPage() {
         search: debounced,
         limit: 15,
       }),
-    enabled: debounced.length > 0,
+    enabled: authReady && debounced.length > 0,
   });
 
   const saveMutation = useMutation({

@@ -1,8 +1,9 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { useQueryClient } from '@tanstack/react-query';
 import { auth, googleAuthProvider } from '../lib/firebase';
-import { ApiError, authApi, profileApi, registerAuthExpiredHandler, setInMemoryToken } from '../lib/api';
+import { ensureUserProfile } from '../lib/firestoreApi';
+import { profileApi } from '../lib/api';
 import {
   clearUserOfflineData,
   readOfflineSession,
@@ -30,17 +31,11 @@ function getInitialTheme(): ThemeMode {
 
 interface AuthContextValue {
   profile: UserProfile | null;
+  authReady: boolean;
   loading: boolean;
   theme: ThemeMode;
   setTheme: (theme: ThemeMode) => Promise<void>;
-  loginWithEmail: (email: string, password: string) => Promise<void>;
-  registerWithEmail: (
-    email: string,
-    password: string,
-    privateAlias?: string
-  ) => Promise<{ recoveryCode: string }>;
   loginWithGoogle: () => Promise<void>;
-  continueAnonymously: () => Promise<void>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<void>;
   updateLocalProfile: (p: UserProfile) => void;
@@ -50,13 +45,12 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [theme, setThemeState] = useState<ThemeMode>(getInitialTheme);
   const queryClient = useQueryClient();
-  const profileIdRef = useRef<string | null>(null);
 
   const applyAndStoreProfile = useCallback((next: UserProfile | null) => {
-    profileIdRef.current = next?.id ?? null;
     setProfile(next);
     if (next) {
       saveOfflineSession(next);
@@ -72,43 +66,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  useEffect(() => {
-    registerAuthExpiredHandler(() => {
-      setInMemoryToken(null);
+  const syncCurrentFirebaseUser = useCallback(async () => {
+    const user = auth.currentUser;
+    if (!user) {
       void clearUserOfflineData();
       applyAndStoreProfile(null);
-      queryClient.removeQueries({ predicate: (q) => ['my-questions', 'my-answers', 'my-received', 'drafts', 'saved', 'notifications', 'profile-stats', 'one-voice', 'moderation-status', 'moderation-dashboard'].includes(String(q.queryKey[0])) });
-    });
-  }, [applyAndStoreProfile, queryClient]);
+      setAuthReady(true);
+      setLoading(false);
+      return;
+    }
 
-  const refreshSession = useCallback(async () => {
     try {
-      const res = await authApi.session();
-      if (res.authenticated && res.profile) {
-        if (res.token) setInMemoryToken(res.token);
-        applyAndStoreProfile(res.profile);
-      } else {
-        setInMemoryToken(null);
-        void clearUserOfflineData();
-        applyAndStoreProfile(null);
-      }
+      const nextProfile = await ensureUserProfile(user, theme);
+      applyAndStoreProfile(nextProfile);
     } catch (err) {
-      const isNetworkOffline =
-        (typeof navigator !== 'undefined' && !navigator.onLine) ||
-        (err instanceof ApiError && (err.status === 0 || err.status === 408));
-      if (isNetworkOffline) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
         const offlineProfile = readOfflineSession();
         if (offlineProfile) {
           applyAndStoreProfile(offlineProfile);
+          setAuthReady(true);
+          setLoading(false);
           return;
         }
       }
-      setInMemoryToken(null);
-      applyAndStoreProfile(null);
+      throw err;
     } finally {
+      setAuthReady(true);
       setLoading(false);
     }
-  }, [applyAndStoreProfile]);
+  }, [applyAndStoreProfile, theme]);
 
   useEffect(() => {
     applyThemeToDocument(theme);
@@ -121,24 +107,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [theme]);
 
   useEffect(() => {
-    void refreshSession();
-
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (firebaseUser && profileIdRef.current !== firebaseUser.uid) {
-        try {
-          const idToken = await firebaseUser.getIdToken();
-          const res = await authApi.google(idToken);
-          setInMemoryToken(res.token);
-          applyAndStoreProfile(res.profile);
-          setLoading(false);
-        } catch {
-          // Handled cleanly
+      if (!firebaseUser) {
+        void clearUserOfflineData();
+        applyAndStoreProfile(null);
+        setAuthReady(true);
+        setLoading(false);
+        return;
+      }
+
+      try {
+        const nextProfile = await ensureUserProfile(firebaseUser, getInitialTheme());
+        applyAndStoreProfile(nextProfile);
+      } catch (err) {
+        console.error('Failed to initialize user profile in Firestore:', err);
+        const offlineProfile = readOfflineSession();
+        if (offlineProfile && offlineProfile.id === firebaseUser.uid) {
+          applyAndStoreProfile(offlineProfile);
         }
+      } finally {
+        setAuthReady(true);
+        setLoading(false);
       }
     });
 
     const onOnline = () => {
-      void refreshSession();
+      void syncCurrentFirebaseUser().catch(() => undefined);
     };
     window.addEventListener('online', onOnline);
 
@@ -146,47 +140,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener('online', onOnline);
       unsub();
     };
-  }, [refreshSession, applyAndStoreProfile]);
-
-  const loginWithEmail = async (email: string, password: string) => {
-    const res = await authApi.login({ email, password });
-    setInMemoryToken(res.token);
-    applyAndStoreProfile(res.profile);
-    queryClient.invalidateQueries();
-  };
-
-  const registerWithEmail = async (
-    email: string,
-    password: string,
-    privateAlias?: string
-  ) => {
-    const res = await authApi.register({ email, password, privateAlias });
-    setInMemoryToken(res.token);
-    applyAndStoreProfile(res.profile);
-    queryClient.invalidateQueries();
-    return { recoveryCode: res.recoveryCode };
-  };
+  }, [applyAndStoreProfile, syncCurrentFirebaseUser]);
 
   const loginWithGoogle = async () => {
     const cred = await signInWithPopup(auth, googleAuthProvider);
-    const idToken = await cred.user.getIdToken();
-    const res = await authApi.google(idToken);
-    setInMemoryToken(res.token);
-    applyAndStoreProfile(res.profile);
-    queryClient.invalidateQueries();
-  };
-
-  const continueAnonymously = async () => {
-    const res = await authApi.anonymous();
-    setInMemoryToken(res.token);
-    applyAndStoreProfile(res.profile);
+    const nextProfile = await ensureUserProfile(cred.user, theme);
+    applyAndStoreProfile(nextProfile);
+    setAuthReady(true);
+    setLoading(false);
     queryClient.invalidateQueries();
   };
 
   const logout = async () => {
-    await authApi.logout().catch(() => undefined);
     await signOut(auth).catch(() => undefined);
-    setInMemoryToken(null);
     await clearUserOfflineData();
     applyAndStoreProfile(null);
     queryClient.clear();
@@ -200,9 +166,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore storage errors
     }
-    if (profile) {
+    if (profile && auth.currentUser) {
       const res = await profileApi.update({ theme: nextTheme });
-      setProfile(res.profile);
+      applyAndStoreProfile(res.profile);
     }
   };
 
@@ -210,15 +176,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     <AuthContext.Provider
       value={{
         profile,
+        authReady,
         loading,
         theme,
         setTheme,
-        loginWithEmail,
-        registerWithEmail,
         loginWithGoogle,
-        continueAnonymously,
         logout,
-        refreshSession,
+        refreshSession: syncCurrentFirebaseUser,
         updateLocalProfile: applyAndStoreProfile,
       }}
     >

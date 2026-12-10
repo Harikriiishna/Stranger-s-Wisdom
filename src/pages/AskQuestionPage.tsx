@@ -15,7 +15,7 @@ import { QUESTION_CATEGORIES, QUESTION_TYPES } from '../lib/format';
 import type { CrisisResources } from '../types';
 
 export function AskQuestionPage() {
-  const { profile, continueAnonymously } = useAuth();
+  const { profile, authReady, loginWithGoogle } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
@@ -49,7 +49,7 @@ export function AskQuestionPage() {
   } = useQuery({
     queryKey: ['question', editId],
     queryFn: () => questionsApi.getById(editId!),
-    enabled: Boolean(editId),
+    enabled: authReady && Boolean(editId),
   });
 
   const { data: draftsData } = useQuery({
@@ -108,7 +108,7 @@ export function AskQuestionPage() {
 
   const ensureSession = async () => {
     if (!profile) {
-      await continueAnonymously();
+      await loginWithGoogle();
     }
   };
 
@@ -445,6 +445,34 @@ export function AskQuestionPage() {
                 Please avoid sharing phone numbers, addresses, passwords, or personally identifying information.
               </span>
             </div>
+
+            {authReady && !profile && (
+              <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/8 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700 dark:text-slate-300">
+                <span>
+                  When you publish or save a draft, you’ll sign in privately with Google. Your Google name and email are never displayed publicly.
+                </span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setError(null);
+                    setBusy(true);
+                    try {
+                      await loginWithGoogle();
+                    } catch (err) {
+                      setError(
+                        err instanceof Error ? err.message : 'Google sign-in failed.'
+                      );
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="min-h-[36px] rounded-lg border border-cyan-500/40 px-3 py-1 font-semibold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/15 cursor-pointer shrink-0"
+                >
+                  Continue with Google
+                </button>
+              </div>
+            )}
 
             {error && (
               <p className="text-sm text-rose-500" role="alert">

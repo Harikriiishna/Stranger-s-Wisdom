@@ -439,10 +439,6 @@ export function SettingsPage() {
   const { profile, loading: authLoading, theme, setTheme, logout, updateLocalProfile } = useAuth();
   const navigate = useNavigate();
 
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [pwMsg, setPwMsg] = useState<string | null>(null);
-  const [pwError, setPwError] = useState<string | null>(null);
   const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -680,57 +676,6 @@ export function SettingsPage() {
                 ))}
               </div>
             </section>
-
-            {/* Change Password (Email users) */}
-            {profile.authProvider === 'email' && (
-              <section className="rounded-3xl border border-slate-200 dark:border-indigo-950 bg-white dark:bg-[#0D1326] p-6 space-y-4">
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Account Security
-                </h2>
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    setPwMsg(null);
-                    setPwError(null);
-                    try {
-                      await authApi.changePassword({ currentPassword, newPassword });
-                      setPwMsg('Password updated successfully.');
-                      setCurrentPassword('');
-                      setNewPassword('');
-                    } catch (err) {
-                      setPwError(err instanceof Error ? err.message : 'Unable to update password.');
-                    }
-                  }}
-                  className="space-y-3"
-                >
-                  <input
-                    type="password"
-                    required
-                    value={currentPassword}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
-                    placeholder="Current password"
-                    className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-indigo-900 bg-slate-50 dark:bg-[#070B19] px-3.5 text-sm"
-                  />
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="New password (8+ characters)"
-                    className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-indigo-900 bg-slate-50 dark:bg-[#070B19] px-3.5 text-sm"
-                  />
-                  {pwError && <p className="text-xs text-rose-500">{pwError}</p>}
-                  {pwMsg && <p className="text-xs text-teal-500">{pwMsg}</p>}
-                  <button
-                    type="submit"
-                    className="min-h-[42px] rounded-xl bg-cyan-600 dark:bg-cyan-500 px-4 py-2 text-xs font-semibold text-white dark:text-slate-950 cursor-pointer"
-                  >
-                    Update Password
-                  </button>
-                </form>
-              </section>
-            )}
 
             {/* Data & Session */}
             <section className="rounded-3xl border border-slate-200 dark:border-indigo-950 bg-white dark:bg-[#0D1326] p-6 space-y-3">

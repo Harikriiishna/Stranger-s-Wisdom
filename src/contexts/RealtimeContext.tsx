@@ -1,6 +1,7 @@
-import React, { createContext, useContext, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useEffect } from 'react';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { useQueryClient } from '@tanstack/react-query';
-import { getApiOrigin, getInMemoryToken } from '../lib/api';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { useAuth } from './AuthContext';
 
 interface RealtimeContextValue {
@@ -13,151 +14,89 @@ const RealtimeContext = createContext<RealtimeContextValue>({
 
 export function RealtimeProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
-  const { profile, refreshSession } = useAuth();
-  const wsRef = useRef<WebSocket | null>(null);
-  const retryRef = useRef<number>(0);
-  const timerRef = useRef<number | null>(null);
+  const { authReady, profile } = useAuth();
+  const uid = profile?.id ?? null;
 
-  const connect = () => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      return;
-    }
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      return;
-    }
+  // Bounded live feed listener for public questions (replaces WebSocket polling)
+  useEffect(() => {
+    if (!authReady) return;
+    const path = 'questions';
+    const liveQuestionsQuery = query(
+      collection(db, path),
+      where('status', 'in', ['open', 'answered', 'archived']),
+      limit(30)
+    );
 
-    const apiOrigin = getApiOrigin();
-    const token = getInMemoryToken();
-    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
-    let wsUrl: string;
-    if (apiOrigin) {
-      const parsed = new URL(apiOrigin);
-      const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
-      wsUrl = `${wsProto}//${parsed.host}/ws${qs}`;
-    } else {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      wsUrl = `${protocol}//${window.location.host}/ws${qs}`;
-    }
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
-
-    ws.onopen = () => {
-      const wasReconnect = retryRef.current > 0;
-      retryRef.current = 0;
-      if (wasReconnect) {
+    const unsubscribe = onSnapshot(
+      liveQuestionsQuery,
+      () => {
         queryClient.invalidateQueries({ queryKey: ['home'] });
         queryClient.invalidateQueries({ queryKey: ['questions'] });
-        queryClient.invalidateQueries({ queryKey: ['notifications'] });
-        queryClient.invalidateQueries({ queryKey: ['one-voice'] });
-        queryClient.invalidateQueries({ queryKey: ['saved'] });
-        queryClient.invalidateQueries({ queryKey: ['drafts'] });
         queryClient.invalidateQueries({ queryKey: ['my-questions'] });
-        queryClient.invalidateQueries({ queryKey: ['my-answers'] });
-        queryClient.invalidateQueries({ queryKey: ['my-received'] });
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, path);
       }
-    };
+    );
 
-    ws.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(event.data) as {
-          type: string;
-          payload?: { questionId?: string; scope?: string };
-        };
+    return unsubscribe;
+  }, [authReady, queryClient]);
 
-        switch (msg.type) {
-          case 'question:created':
-          case 'question:updated':
-          case 'question:deleted':
-            queryClient.invalidateQueries({ queryKey: ['home'] });
-            queryClient.invalidateQueries({ queryKey: ['questions'] });
-            queryClient.invalidateQueries({ queryKey: ['my-questions'] });
-            queryClient.invalidateQueries({ queryKey: ['profile-stats'] });
-            if (msg.payload?.questionId) {
-              queryClient.invalidateQueries({
-                queryKey: ['question', msg.payload.questionId],
-              });
-            }
-            break;
-          case 'answer:created':
-          case 'answer:updated':
-          case 'answer:deleted':
-          case 'reaction:updated':
-            queryClient.invalidateQueries({ queryKey: ['home'] });
-            queryClient.invalidateQueries({ queryKey: ['questions'] });
-            queryClient.invalidateQueries({ queryKey: ['my-answers'] });
-            queryClient.invalidateQueries({ queryKey: ['my-received'] });
-            queryClient.invalidateQueries({ queryKey: ['profile-stats'] });
-            if (msg.payload?.questionId) {
-              queryClient.invalidateQueries({
-                queryKey: ['question', msg.payload.questionId],
-              });
-            }
-            break;
-          case 'notification:new':
-            queryClient.invalidateQueries({ queryKey: ['notifications'] });
-            break;
-          case 'one_voice:updated':
-            queryClient.invalidateQueries({ queryKey: ['one-voice'] });
-            break;
-          case 'user:synced':
-            if (msg.payload?.scope === 'saved') {
-              queryClient.invalidateQueries({ queryKey: ['saved'] });
-              queryClient.invalidateQueries({ queryKey: ['profile-stats'] });
-            } else if (msg.payload?.scope === 'drafts') {
-              queryClient.invalidateQueries({ queryKey: ['drafts'] });
-            } else if (msg.payload?.scope === 'profile') {
-              void refreshSession();
-            }
-            break;
-        }
-      } catch {
-        // Ignore malformed packets
+  // Auth-gated live listener for user notifications & One Voice updates
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    const notifPath = `users/${uid}/notifications`;
+    const notifQuery = query(collection(db, notifPath), limit(25));
+
+    const unsubNotifs = onSnapshot(
+      notifQuery,
+      () => {
+        queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, notifPath);
       }
-    };
+    );
 
-    ws.onclose = () => {
-      wsRef.current = null;
-      const delay = Math.min(15000, 1000 * Math.pow(2, retryRef.current));
-      retryRef.current += 1;
-      if (timerRef.current) window.clearTimeout(timerRef.current);
-      timerRef.current = window.setTimeout(connect, delay);
-    };
+    const ovPath = 'oneVoiceDeliveries';
+    const ovQuery = query(
+      collection(db, ovPath),
+      where('askerId', '==', uid),
+      limit(25)
+    );
 
-    ws.onerror = () => {
-      ws.close();
+    const unsubOv = onSnapshot(
+      ovQuery,
+      () => {
+        queryClient.invalidateQueries({ queryKey: ['one-voice'] });
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, ovPath);
+      }
+    );
+
+    return () => {
+      unsubNotifs();
+      unsubOv();
     };
-  };
+  }, [authReady, uid, queryClient]);
 
   useEffect(() => {
-    connect();
-
     const onOnline = () => {
-      connect();
       queryClient.invalidateQueries();
     };
     window.addEventListener('online', onOnline);
-
-    return () => {
-      window.removeEventListener('online', onOnline);
-      if (timerRef.current) window.clearTimeout(timerRef.current);
-      wsRef.current?.close();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    const token = getInMemoryToken();
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      if (profile && token) {
-        wsRef.current.send(JSON.stringify({ type: 'auth', token }));
-      } else if (!profile) {
-        wsRef.current.send(JSON.stringify({ type: 'logout' }));
-      }
-    }
-  }, [profile]);
+    return () => window.removeEventListener('online', onOnline);
+  }, [queryClient]);
 
   return (
-    <RealtimeContext.Provider value={{ reconnect: connect }}>
+    <RealtimeContext.Provider
+      value={{
+        reconnect: () => {
+          queryClient.invalidateQueries();
+        },
+      }}
+    >
       {children}
     </RealtimeContext.Provider>
   );

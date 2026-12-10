@@ -1,0 +1,940 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // PILLAR 1 (Global Safety Net): Default-deny catch-all
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // PHASE 3: Hardened Global Helpers & Primitives
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedSignedIn() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedSignedIn() && (
+        (request.auth.token.email == 'harikrishnareddy2801@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // =========================================================================
+    // PILLAR 2 & 5: Validation Blueprints (Anti-Update-Gap & Total Array Guard)
+    // =========================================================================
+    function isValidTheme(theme) {
+      return theme in [
+        'social-pulse',
+        'social-daylight',
+        'social-aurora',
+        'social-sky',
+        'dark',
+        'light',
+        'system',
+        'liquid-glass',
+        'frost-glass',
+        'ocean-abyss',
+        'nordic-slate',
+        'obsidian-gold',
+        'amber-dusk',
+        'forest-mist',
+        'velvet-violet',
+        'rose-quartz',
+        'parchment',
+        'sage-morning',
+        'terracotta-warm'
+      ];
+    }
+
+    function isValidNotificationSettings(ns) {
+      return ns is map &&
+        ns.keys().hasAll(['answers', 'oneVoice', 'savedQuestions', 'drafts']) &&
+        ns.keys().hasOnly(['answers', 'oneVoice', 'savedQuestions', 'drafts']) &&
+        ns.answers is bool &&
+        ns.oneVoice is bool &&
+        ns.savedQuestions is bool &&
+        ns.drafts is bool;
+    }
+
+    function isValidPrivacySettings(ps) {
+      return ps is map &&
+        ps.keys().hasAll(['keepActivityPrivate', 'allowAnonymousReplies', 'hiddenQuestionIds', 'blockedQuestionIds']) &&
+        ps.keys().hasOnly(['keepActivityPrivate', 'allowAnonymousReplies', 'hiddenQuestionIds', 'blockedQuestionIds']) &&
+        ps.keepActivityPrivate is bool &&
+        ps.allowAnonymousReplies is bool &&
+        ps.hiddenQuestionIds is list &&
+        ps.hiddenQuestionIds.size() <= 200 &&
+        (ps.hiddenQuestionIds.size() == 0 || isValidId(ps.hiddenQuestionIds[0])) &&
+        ps.blockedQuestionIds is list &&
+        ps.blockedQuestionIds.size() <= 200 &&
+        (ps.blockedQuestionIds.size() == 0 || isValidId(ps.blockedQuestionIds[0]));
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'id', 'email', 'authProvider', 'privateAlias',
+          'notificationSettings', 'privacySettings', 'theme',
+          'accountStatus', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'email', 'authProvider', 'privateAlias',
+          'notificationSettings', 'privacySettings', 'theme',
+          'accountStatus', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == userId &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 254 &&
+        data.authProvider == 'google' &&
+        data.privateAlias is string &&
+        data.privateAlias.size() >= 2 &&
+        data.privateAlias.size() <= 40 &&
+        isValidNotificationSettings(data.notificationSettings) &&
+        isValidPrivacySettings(data.privacySettings) &&
+        data.theme is string &&
+        data.theme.size() <= 40 &&
+        isValidTheme(data.theme) &&
+        data.accountStatus in ['active', 'suspended', 'deleted'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, adminId) {
+      return data.keys().hasAll(['uid', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'role', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == adminId &&
+        data.role in ['moderator', 'admin'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCategory(category) {
+      return category in [
+        'Life',
+        'Love and Relationships',
+        'Friendship',
+        'Career',
+        'College',
+        'Family',
+        'Mental Wellbeing',
+        'Personal Growth',
+        'Decisions',
+        'Regrets',
+        'Confidence',
+        'Money',
+        'Experiences',
+        'Other'
+      ];
+    }
+
+    function isValidQuestionType(qType) {
+      return qType in [
+        'I Need Advice',
+        'I Need Perspective',
+        'Has Anyone Experienced This?',
+        'What Would You Do?',
+        'I Just Need to Say This',
+        'Something I Learned'
+      ];
+    }
+
+    function isValidQuestion(data, questionId) {
+      return data.keys().hasAll([
+          'id', 'authorId', 'title', 'body', 'category', 'questionType',
+          'tags', 'status', 'isOneVoice', 'oneVoiceStatus', 'flagged',
+          'flagReason', 'answerCount', 'topAnswerPreview', 'topAnswerType',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'authorId', 'title', 'body', 'category', 'questionType',
+          'tags', 'status', 'isOneVoice', 'oneVoiceStatus', 'flagged',
+          'flagReason', 'answerCount', 'topAnswerPreview', 'topAnswerType',
+          'createdAt', 'updatedAt', 'closedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == questionId &&
+        isValidId(data.authorId) &&
+        data.title is string &&
+        data.title.size() >= 10 &&
+        data.title.size() <= 220 &&
+        data.body is string &&
+        data.body.size() <= 3000 &&
+        data.category is string &&
+        data.category.size() <= 60 &&
+        isValidCategory(data.category) &&
+        data.questionType is string &&
+        data.questionType.size() <= 60 &&
+        isValidQuestionType(data.questionType) &&
+        data.tags is list &&
+        data.tags.size() <= 5 &&
+        (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() >= 1 && data.tags[0].size() <= 40)) &&
+        data.status in ['open', 'answered', 'archived', 'deleted', 'hidden'] &&
+        data.isOneVoice is bool &&
+        data.oneVoiceStatus in ['none', 'waiting', 'answer_received', 'delivered', 'closed'] &&
+        data.flagged is bool &&
+        data.flagReason is string &&
+        data.flagReason.size() <= 300 &&
+        data.answerCount is int &&
+        data.answerCount >= 0 &&
+        data.topAnswerPreview is string &&
+        data.topAnswerPreview.size() <= 240 &&
+        data.topAnswerType is string &&
+        data.topAnswerType.size() <= 60 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        (!('closedAt' in data) || data.closedAt == null || data.closedAt is timestamp);
+    }
+
+    function isValidCountValue(rc, key) {
+      return !(key in rc) || (rc[key] is int && rc[key] >= 0 && rc[key] <= 1000000);
+    }
+
+    function isValidReactionCounts(rc) {
+      return rc is map &&
+        rc.keys().hasOnly([
+          'insightful',
+          'empathetic',
+          'thought_provoking',
+          'this_helped',
+          'thank_you',
+          'i_understand',
+          'i_needed_this',
+          'different_perspective'
+        ]) &&
+        isValidCountValue(rc, 'insightful') &&
+        isValidCountValue(rc, 'empathetic') &&
+        isValidCountValue(rc, 'thought_provoking') &&
+        isValidCountValue(rc, 'this_helped') &&
+        isValidCountValue(rc, 'thank_you') &&
+        isValidCountValue(rc, 'i_understand') &&
+        isValidCountValue(rc, 'i_needed_this') &&
+        isValidCountValue(rc, 'different_perspective');
+    }
+
+    function isValidAnswerType(aType) {
+      return aType in [
+        'I Experienced This',
+        'My Advice',
+        'Another Perspective',
+        'What I Learned'
+      ];
+    }
+
+    function isValidAnswer(data, answerId) {
+      return data.keys().hasAll([
+          'id', 'questionId', 'questionAuthorId', 'questionTitle', 'questionCategory',
+          'authorId', 'parentAnswerId', 'body', 'answerType', 'status',
+          'flagged', 'flagReason', 'qualityScore', 'reactionCounts',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'questionId', 'questionAuthorId', 'questionTitle', 'questionCategory',
+          'authorId', 'parentAnswerId', 'body', 'answerType', 'status',
+          'flagged', 'flagReason', 'qualityScore', 'reactionCounts',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == answerId &&
+        isValidId(data.questionId) &&
+        isValidId(data.questionAuthorId) &&
+        data.questionTitle is string &&
+        data.questionTitle.size() >= 1 &&
+        data.questionTitle.size() <= 220 &&
+        data.questionCategory is string &&
+        data.questionCategory.size() <= 60 &&
+        isValidId(data.authorId) &&
+        data.parentAnswerId is string &&
+        data.parentAnswerId.size() <= 128 &&
+        data.body is string &&
+        data.body.size() >= 20 &&
+        data.body.size() <= 4000 &&
+        data.answerType is string &&
+        data.answerType.size() <= 60 &&
+        isValidAnswerType(data.answerType) &&
+        data.status in ['published', 'hidden', 'deleted'] &&
+        data.flagged is bool &&
+        data.flagReason is string &&
+        data.flagReason.size() <= 300 &&
+        data.qualityScore is int &&
+        data.qualityScore >= 10 &&
+        data.qualityScore <= 100 &&
+        isValidReactionCounts(data.reactionCounts) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReaction(data, reactionId, userId) {
+      return data.keys().hasAll(['id', 'userId', 'answerId', 'reactionType', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'answerId', 'reactionType', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.id == reactionId &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isValidId(data.answerId) &&
+        data.reactionType in [
+          'insightful',
+          'empathetic',
+          'thought_provoking',
+          'this_helped',
+          'thank_you',
+          'i_understand',
+          'i_needed_this',
+          'different_perspective'
+        ] &&
+        reactionId == (data.answerId + '_' + data.reactionType) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidOneVoiceDelivery(data, deliveryId) {
+      return data.keys().hasAll([
+          'id', 'questionId', 'askerId', 'responderId', 'answerId', 'status',
+          'questionTitle', 'questionBody', 'questionCategory', 'questionType',
+          'answerBody', 'answerType', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'questionId', 'askerId', 'responderId', 'answerId', 'status',
+          'questionTitle', 'questionBody', 'questionCategory', 'questionType',
+          'answerBody', 'answerType', 'deliveredAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == deliveryId &&
+        isValidId(data.questionId) &&
+        isValidId(data.askerId) &&
+        data.responderId is string &&
+        data.responderId.size() <= 128 &&
+        data.answerId is string &&
+        data.answerId.size() <= 128 &&
+        data.status in ['waiting', 'answer_received', 'delivered', 'closed'] &&
+        data.questionTitle is string &&
+        data.questionTitle.size() >= 1 &&
+        data.questionTitle.size() <= 220 &&
+        data.questionBody is string &&
+        data.questionBody.size() <= 3000 &&
+        data.questionCategory is string &&
+        data.questionCategory.size() <= 60 &&
+        data.questionType is string &&
+        data.questionType.size() <= 60 &&
+        data.answerBody is string &&
+        data.answerBody.size() <= 4000 &&
+        data.answerType is string &&
+        data.answerType.size() <= 60 &&
+        (!('deliveredAt' in data) || data.deliveredAt == null || data.deliveredAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDraft(data, draftId, userId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'title', 'body', 'category', 'questionType', 'tags', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'title', 'body', 'category', 'questionType', 'tags', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == draftId &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        data.title is string &&
+        data.title.size() <= 220 &&
+        data.body is string &&
+        data.body.size() <= 3000 &&
+        data.category is string &&
+        data.category.size() <= 60 &&
+        data.questionType is string &&
+        data.questionType.size() <= 60 &&
+        data.tags is list &&
+        data.tags.size() <= 5 &&
+        (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 40)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSavedQuestion(data, qId, userId) {
+      return data.keys().hasAll(['id', 'userId', 'questionId', 'title', 'body', 'category', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'questionId', 'title', 'body', 'category', 'status', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.id == qId &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isValidId(data.questionId) &&
+        data.questionId == qId &&
+        data.title is string &&
+        data.title.size() <= 220 &&
+        data.body is string &&
+        data.body.size() <= 3000 &&
+        data.category is string &&
+        data.category.size() <= 60 &&
+        data.status is string &&
+        data.status.size() <= 30 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSavedAnswer(data, aId, userId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'answerId', 'body', 'answerType', 'questionId', 'questionTitle', 'questionCategory', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'answerId', 'body', 'answerType', 'questionId', 'questionTitle', 'questionCategory', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == aId &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isValidId(data.answerId) &&
+        data.answerId == aId &&
+        data.body is string &&
+        data.body.size() <= 4000 &&
+        data.answerType is string &&
+        data.answerType.size() <= 60 &&
+        isValidId(data.questionId) &&
+        data.questionTitle is string &&
+        data.questionTitle.size() <= 220 &&
+        data.questionCategory is string &&
+        data.questionCategory.size() <= 60 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCollection(data, colId, userId) {
+      return data.keys().hasAll(['id', 'userId', 'name', 'description', 'coverKey', 'answerIds', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'name', 'description', 'coverKey', 'answerIds', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == colId &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        data.name is string &&
+        data.name.size() >= 2 &&
+        data.name.size() <= 80 &&
+        data.description is string &&
+        data.description.size() <= 300 &&
+        data.coverKey in ['lantern', 'horizon', 'harbor', 'sanctuary'] &&
+        data.answerIds is list &&
+        data.answerIds.size() <= 100 &&
+        (data.answerIds.size() == 0 || isValidId(data.answerIds[0])) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data, notifId, userId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'senderId', 'notificationType', 'title', 'body',
+          'relatedQuestionId', 'relatedAnswerId', 'isRead', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'senderId', 'notificationType', 'title', 'body',
+          'relatedQuestionId', 'relatedAnswerId', 'isRead', 'readAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == notifId &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isValidId(data.senderId) &&
+        data.notificationType in ['answer_received', 'one_voice_delivered', 'moderation_notice'] &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 160 &&
+        data.body is string &&
+        data.body.size() >= 1 &&
+        data.body.size() <= 500 &&
+        data.relatedQuestionId is string &&
+        data.relatedQuestionId.size() <= 128 &&
+        data.relatedAnswerId is string &&
+        data.relatedAnswerId.size() <= 128 &&
+        data.isRead is bool &&
+        (!('readAt' in data) || data.readAt == null || data.readAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReport(data, reportId) {
+      return data.keys().hasAll([
+          'id', 'reporterId', 'contentType', 'contentId', 'reason', 'description', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'reporterId', 'contentType', 'contentId', 'reason', 'description', 'status', 'reviewedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == reportId &&
+        isValidId(data.reporterId) &&
+        data.contentType in ['question', 'answer'] &&
+        isValidId(data.contentId) &&
+        data.reason in [
+          'Harassment',
+          'Hate or discrimination',
+          'Threats',
+          'Spam',
+          'Inappropriate content',
+          'Dangerous advice',
+          'Self-harm concerns',
+          'Other'
+        ] &&
+        data.description is string &&
+        data.description.size() <= 1000 &&
+        data.status in ['pending', 'reviewed', 'dismissed'] &&
+        (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidModerationAction(data, actionId) {
+      return data.keys().hasAll(['id', 'moderatorId', 'reportId', 'contentType', 'contentId', 'action', 'reason', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'moderatorId', 'reportId', 'contentType', 'contentId', 'action', 'reason', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.id == actionId &&
+        isValidId(data.moderatorId) &&
+        data.reportId is string &&
+        data.reportId.size() <= 128 &&
+        data.contentType in ['question', 'answer', 'user'] &&
+        isValidId(data.contentId) &&
+        data.action in ['hide', 'remove', 'restore', 'suspend_account', 'dismiss_report'] &&
+        data.reason is string &&
+        data.reason.size() <= 500 &&
+        data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // PILLAR 6 & 8: Users (Strict PII Isolation) & User Subcollections
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().email == request.auth.token.email &&
+        incoming().accountStatus == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedSignedIn() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().id == existing().id &&
+        incoming().email == existing().email &&
+        incoming().authProvider == existing().authProvider &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            existing().accountStatus == 'active' &&
+            incoming().accountStatus in ['active', 'deleted'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'privateAlias', 'notificationSettings', 'privacySettings', 'theme', 'accountStatus', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      // Subcollection: Reactions (User-scoped for O(1) list & zero cross-user PII)
+      match /reactions/{reactionId} {
+        allow get: if isValidId(userId) && isValidId(reactionId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isVerifiedSignedIn() &&
+          isValidId(userId) &&
+          isValidId(reactionId) &&
+          isOwner(userId) &&
+          isValidReaction(incoming(), reactionId, userId) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/answers/$(incoming().answerId));
+        allow update: if false;
+        allow delete: if isVerifiedSignedIn() && isValidId(userId) && isValidId(reactionId) && isOwner(userId);
+      }
+
+      // Subcollection: Drafts
+      match /drafts/{draftId} {
+        allow get: if isValidId(userId) && isValidId(draftId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isVerifiedSignedIn() &&
+          isValidId(userId) &&
+          isValidId(draftId) &&
+          isOwner(userId) &&
+          isValidDraft(incoming(), draftId, userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedSignedIn() &&
+          isValidId(userId) &&
+          isValidId(draftId) &&
+          isOwner(userId) &&
+          isValidDraft(incoming(), draftId, userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'category', 'questionType', 'tags', 'updatedAt']);
+        allow delete: if isVerifiedSignedIn() && isValidId(userId) && isValidId(draftId) && isOwner(userId);
+      }
+
+      // Subcollection: Saved Questions
+      match /savedQuestions/{questionId} {
+        allow get: if isValidId(userId) && isValidId(questionId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isVerifiedSignedIn() &&
+          isValidId(userId) &&
+          isValidId(questionId) &&
+          isOwner(userId) &&
+          isValidSavedQuestion(incoming(), questionId, userId) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/questions/$(questionId));
+        allow update: if false;
+        allow delete: if isVerifiedSignedIn() && isValidId(userId) && isValidId(questionId) && isOwner(userId);
+      }
+
+      // Subcollection: Saved Answers
+      match /savedAnswers/{answerId} {
+        allow get: if isValidId(userId) && isValidId(answerId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isVerifiedSignedIn() &&
+          isValidId(userId) &&
+          isValidId(answerId) &&
+          isOwner(userId) &&
+          isValidSavedAnswer(incoming(), answerId, userId) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/answers/$(answerId));
+        allow update: if false;
+        allow delete: if isVerifiedSignedIn() && isValidId(userId) && isValidId(answerId) && isOwner(userId);
+      }
+
+      // Subcollection: Collections
+      match /collections/{collectionId} {
+        allow get: if isValidId(userId) && isValidId(collectionId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isVerifiedSignedIn() &&
+          isValidId(userId) &&
+          isValidId(collectionId) &&
+          isOwner(userId) &&
+          isValidCollection(incoming(), collectionId, userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedSignedIn() &&
+          isValidId(userId) &&
+          isValidId(collectionId) &&
+          isOwner(userId) &&
+          isValidCollection(incoming(), collectionId, userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'coverKey', 'answerIds', 'updatedAt']);
+        allow delete: if isVerifiedSignedIn() && isValidId(userId) && isValidId(collectionId) && isOwner(userId);
+      }
+
+      // Subcollection: Notifications
+      match /notifications/{notificationId} {
+        allow get: if isValidId(userId) && isValidId(notificationId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isVerifiedSignedIn() &&
+          isValidId(userId) &&
+          isValidId(notificationId) &&
+          isValidNotification(incoming(), notificationId, userId) &&
+          incoming().senderId == request.auth.uid &&
+          incoming().isRead == false &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            isOwner(userId) ||
+            isAdmin() ||
+            (
+              isValidId(incoming().relatedQuestionId) &&
+              exists(/databases/$(database)/documents/questions/$(incoming().relatedQuestionId)) &&
+              get(/databases/$(database)/documents/questions/$(incoming().relatedQuestionId)).data.authorId == userId
+            )
+          );
+        allow update: if isVerifiedSignedIn() &&
+          isValidId(userId) &&
+          isValidId(notificationId) &&
+          isValidNotification(incoming(), notificationId, userId) &&
+          incoming().userId == existing().userId &&
+          incoming().senderId == existing().senderId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (!('readAt' in incoming()) || incoming().readAt == null || incoming().readAt == request.time || incoming().readAt == existing().readAt) && (
+            isAdmin() ||
+            (
+              isOwner(userId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'readAt', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedSignedIn() && isValidId(userId) && isValidId(notificationId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // =========================================================================
+    // Trusted Admins / Moderators RBAC Collection
+    // =========================================================================
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(adminId) && isValidAdminRecord(incoming(), adminId);
+      allow delete: if isAdmin() && isValidId(adminId);
+    }
+
+    // =========================================================================
+    // Public Questions (Zero PII, Secure List Queries, Action-Based Updates)
+    // =========================================================================
+    match /questions/{questionId} {
+      allow get: if isValidId(questionId) && (
+        existing().status in ['open', 'answered', 'archived'] ||
+        (isSignedIn() && existing().authorId == request.auth.uid) ||
+        isAdmin()
+      );
+
+      allow list: if existing().status in ['open', 'answered', 'archived'] ||
+        (isSignedIn() && existing().authorId == request.auth.uid) ||
+        isAdmin();
+
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(questionId) &&
+        isValidQuestion(incoming(), questionId) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().answerCount == 0 &&
+        incoming().topAnswerPreview == '' &&
+        incoming().topAnswerType == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (incoming().isOneVoice == false && incoming().oneVoiceStatus == 'none') ||
+          (incoming().isOneVoice == true && incoming().oneVoiceStatus == 'waiting')
+        );
+
+      allow update: if isVerifiedSignedIn() &&
+        isValidId(questionId) &&
+        isValidQuestion(incoming(), questionId) &&
+        incoming().id == existing().id &&
+        incoming().authorId == existing().authorId &&
+        incoming().isOneVoice == existing().isOneVoice &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          // Action 1: Owner edits question details or toggles open/archived (locked if deleted/hidden)
+          (
+            isOwner(existing().authorId) &&
+            existing().status in ['open', 'answered', 'archived'] &&
+            incoming().status in ['open', 'answered', 'archived'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'body', 'category', 'questionType', 'tags', 'status', 'oneVoiceStatus', 'closedAt', 'updatedAt'
+            ])
+          ) ||
+          // Action 2: Answerer updates aggregate count/preview or delivers One Voice response
+          (
+            existing().status in ['open', 'answered'] &&
+            incoming().status in ['open', 'answered'] &&
+            incoming().answerCount <= existing().answerCount + 1 &&
+            (
+              existing().isOneVoice == false ||
+              (existing().oneVoiceStatus == 'waiting' && incoming().oneVoiceStatus == 'delivered' && incoming().answerCount <= 1)
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'answerCount', 'status', 'topAnswerPreview', 'topAnswerType', 'oneVoiceStatus', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedSignedIn() &&
+        isValidId(questionId) &&
+        (isOwner(existing().authorId) || isAdmin());
+    }
+
+    // =========================================================================
+    // Public Answers (Zero PII, Parent Existence & Author Integrity)
+    // =========================================================================
+    match /answers/{answerId} {
+      allow get: if isValidId(answerId) && (
+        existing().status == 'published' ||
+        (isSignedIn() && (existing().authorId == request.auth.uid || existing().questionAuthorId == request.auth.uid)) ||
+        isAdmin()
+      );
+
+      allow list: if existing().status == 'published' ||
+        (isSignedIn() && (existing().authorId == request.auth.uid || existing().questionAuthorId == request.auth.uid)) ||
+        isAdmin();
+
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(answerId) &&
+        isValidAnswer(incoming(), answerId) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().status == 'published' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/questions/$(incoming().questionId)) &&
+        get(/databases/$(database)/documents/questions/$(incoming().questionId)).data.status in ['open', 'answered'] &&
+        get(/databases/$(database)/documents/questions/$(incoming().questionId)).data.authorId == incoming().questionAuthorId &&
+        (
+          get(/databases/$(database)/documents/questions/$(incoming().questionId)).data.isOneVoice == false ||
+          (
+            get(/databases/$(database)/documents/questions/$(incoming().questionId)).data.oneVoiceStatus == 'waiting' &&
+            get(/databases/$(database)/documents/questions/$(incoming().questionId)).data.authorId != request.auth.uid
+          )
+        );
+
+      allow update: if isVerifiedSignedIn() &&
+        isValidId(answerId) &&
+        isValidAnswer(incoming(), answerId) &&
+        incoming().id == existing().id &&
+        incoming().questionId == existing().questionId &&
+        incoming().questionAuthorId == existing().questionAuthorId &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          // Action 1: Owner edits own published answer
+          (
+            isOwner(existing().authorId) &&
+            existing().status == 'published' &&
+            incoming().status == 'published' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'body', 'answerType', 'qualityScore', 'updatedAt'
+            ])
+          ) ||
+          // Action 2: Verified user toggles reaction counter map on published answer
+          (
+            existing().status == 'published' &&
+            incoming().status == 'published' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'reactionCounts', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedSignedIn() &&
+        isValidId(answerId) &&
+        (isOwner(existing().authorId) || isAdmin());
+    }
+
+    // =========================================================================
+    // One Voice Deliveries (Terminal State Locking & Atomic Question Link)
+    // =========================================================================
+    match /oneVoiceDeliveries/{deliveryId} {
+      allow get: if isValidId(deliveryId) && isSignedIn() && (
+        existing().askerId == request.auth.uid ||
+        existing().responderId == request.auth.uid ||
+        existing().status == 'waiting' ||
+        isAdmin()
+      );
+
+      allow list: if isSignedIn() && (
+        existing().askerId == request.auth.uid ||
+        existing().responderId == request.auth.uid ||
+        existing().status == 'waiting' ||
+        isAdmin()
+      );
+
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(deliveryId) &&
+        isValidOneVoiceDelivery(incoming(), deliveryId) &&
+        incoming().askerId == request.auth.uid &&
+        incoming().responderId == '' &&
+        incoming().answerId == '' &&
+        incoming().answerBody == '' &&
+        incoming().answerType == '' &&
+        incoming().status == 'waiting' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/questions/$(incoming().questionId)) &&
+        getAfter(/databases/$(database)/documents/questions/$(incoming().questionId)).data.authorId == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/questions/$(incoming().questionId)).data.isOneVoice == true;
+
+      allow update: if isVerifiedSignedIn() &&
+        isValidId(deliveryId) &&
+        isValidOneVoiceDelivery(incoming(), deliveryId) &&
+        incoming().id == existing().id &&
+        incoming().questionId == existing().questionId &&
+        incoming().askerId == existing().askerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          // Action 1: Stranger delivers the single One Voice response (Terminal lock: must currently be 'waiting')
+          (
+            existing().status == 'waiting' &&
+            incoming().status == 'delivered' &&
+            existing().askerId != request.auth.uid &&
+            incoming().responderId == request.auth.uid &&
+            isValidId(incoming().answerId) &&
+            incoming().answerBody.size() >= 20 &&
+            incoming().deliveredAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'responderId', 'answerId', 'answerBody', 'answerType', 'status', 'deliveredAt', 'updatedAt'
+            ])
+          ) ||
+          // Action 2: Asker marks delivered/waiting thread as closed (Terminal lock: cannot reopen once closed)
+          (
+            existing().status != 'closed' &&
+            isOwner(existing().askerId) &&
+            incoming().status == 'closed' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedSignedIn() &&
+        isValidId(deliveryId) &&
+        (isOwner(existing().askerId) || isAdmin());
+    }
+
+    // =========================================================================
+    // Moderation Reports & Audit Log
+    // =========================================================================
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn() && (existing().reporterId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().reporterId == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedSignedIn() &&
+        isValidId(reportId) &&
+        isValidReport(incoming(), reportId) &&
+        incoming().reporterId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(reportId) &&
+        isValidReport(incoming(), reportId) &&
+        incoming().id == existing().id &&
+        incoming().reporterId == existing().reporterId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    match /moderationActions/{actionId} {
+      allow get: if isValidId(actionId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(actionId) &&
+        isValidModerationAction(incoming(), actionId) &&
+        incoming().moderatorId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(actionId) &&
+        isValidModerationAction(incoming(), actionId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(actionId);
+    }
+  }
+}

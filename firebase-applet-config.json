@@ -3,6 +3,7 @@
   "appId": "1:520521578082:web:6ba4ff133374eda9af433b",
   "apiKey": "AIzaSyDM8_nWWRh3HTf-mmst0URWTknvlQdYKhE",
   "authDomain": "quadratic-symbol-l91ww.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-strangerswisdom-5ebea640-3457-4361-b29a-cf893aab921d",
   "storageBucket": "quadratic-symbol-l91ww.firebasestorage.app",
   "messagingSenderId": "520521578082",
   "measurementId": "",

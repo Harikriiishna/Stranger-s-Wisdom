@@ -41,7 +41,7 @@ export function QuestionDetailsPage({ openEditorByDefault = false }: { openEdito
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { profile, continueAnonymously } = useAuth();
+  const { profile, authReady, loginWithGoogle } = useAuth();
 
   const [showEditor, setShowEditor] = useState(openEditorByDefault);
   const [answerBody, setAnswerBody] = useState('');
@@ -85,7 +85,7 @@ export function QuestionDetailsPage({ openEditorByDefault = false }: { openEdito
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['question', id],
     queryFn: () => questionsApi.getById(id!),
-    enabled: Boolean(id),
+    enabled: authReady && Boolean(id),
   });
 
   const handleRefresh = useCallback(async () => {
@@ -152,7 +152,7 @@ export function QuestionDetailsPage({ openEditorByDefault = false }: { openEdito
     setSubmittingAnswer(true);
     try {
       if (!profile) {
-        await continueAnonymously();
+        await loginWithGoogle();
       }
       const res = await answersApi.create(id!, {
         body: answerBody.trim(),
@@ -651,6 +651,12 @@ export function QuestionDetailsPage({ openEditorByDefault = false }: { openEdito
                     Please avoid sharing phone numbers, addresses, passwords, or personally identifying information.
                   </span>
                 </div>
+
+                {authReady && !profile && (
+                  <p className="rounded-xl border border-cyan-500/30 bg-cyan-500/8 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-300">
+                    Posting asks you to sign in privately with Google first—your answer always appears anonymously.
+                  </p>
+                )}
 
                 {answerError && (
                   <p className="text-sm text-rose-500" role="alert">

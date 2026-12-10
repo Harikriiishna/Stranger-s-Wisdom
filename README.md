@@ -214,6 +214,13 @@ npm run build    # Build production frontend bundle to dist/
 npm start        # Run production Express + WebSocket server (NODE_ENV=production)
 ```
 
+### Android APK & GitHub Releases
+
+Stranger's Wisdom packages as an Android app via Capacitor 8 and builds APKs automatically with `.github/workflows/build-apk.yml`:
+
+- **Push a version tag** (`git tag v1.0.0 && git push origin v1.0.0`) or run the **Build and Release Android APK** workflow manually with a version tag to publish a GitHub Release with `app-release.apk` (when signing secrets are set), `app-debug.apk`, and `SHA256SUMS.txt`.
+- **Full signing & release checklist:** See [docs/RELEASE_APK.md](docs/RELEASE_APK.md).
+
 ---
 
 ## 🔐 Security & Privacy

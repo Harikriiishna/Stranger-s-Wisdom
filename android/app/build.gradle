@@ -1,5 +1,19 @@
 apply plugin: 'com.android.application'
 
+def resolveVersionCode = {
+    if (project.hasProperty('versionCode')) {
+        return project.property('versionCode').toString().toInteger()
+    }
+    return 1
+}
+
+def resolveVersionName = {
+    if (project.hasProperty('versionName')) {
+        return project.property('versionName').toString()
+    }
+    return "1.0.0"
+}
+
 android {
     namespace = "com.strangerswisdom.app"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -7,8 +21,8 @@ android {
         applicationId "com.strangerswisdom.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode resolveVersionCode()
+        versionName resolveVersionName()
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

@@ -1,0 +1,942 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile isolated from public questions and answers.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Private user email address."
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["google"],
+          "description": "Authentication provider used for the account."
+        },
+        "privateAlias": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40,
+          "description": "Private display alias visible only to the owner."
+        },
+        "notificationSettings": {
+          "type": "object",
+          "description": "Notification toggle map for answers, oneVoice, savedQuestions, and drafts."
+        },
+        "privacySettings": {
+          "type": "object",
+          "description": "Privacy preference map including hiddenQuestionIds and blockedQuestionIds."
+        },
+        "theme": {
+          "type": "string",
+          "enum": [
+            "social-pulse",
+            "social-daylight",
+            "social-aurora",
+            "social-sky",
+            "dark",
+            "light",
+            "system",
+            "liquid-glass",
+            "frost-glass",
+            "ocean-abyss",
+            "nordic-slate",
+            "obsidian-gold",
+            "amber-dusk",
+            "forest-mist",
+            "velvet-violet",
+            "rose-quartz",
+            "parchment",
+            "sage-morning",
+            "terracotta-warm"
+          ],
+          "description": "Selected UI theme."
+        },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["active", "suspended", "deleted"],
+          "description": "Current status of the user account."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when account was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when account was updated."
+        }
+      },
+      "required": [
+        "id",
+        "email",
+        "authProvider",
+        "privateAlias",
+        "notificationSettings",
+        "privacySettings",
+        "theme",
+        "accountStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted moderator/admin access record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["moderator", "admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "role", "createdAt"]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "Anonymous public question without PII.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 220
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Life",
+            "Love and Relationships",
+            "Friendship",
+            "Career",
+            "College",
+            "Family",
+            "Mental Wellbeing",
+            "Personal Growth",
+            "Decisions",
+            "Regrets",
+            "Confidence",
+            "Money",
+            "Experiences",
+            "Other"
+          ]
+        },
+        "questionType": {
+          "type": "string",
+          "enum": [
+            "I Need Advice",
+            "I Need Perspective",
+            "Has Anyone Experienced This?",
+            "What Would You Do?",
+            "I Just Need to Say This",
+            "Something I Learned"
+          ]
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 5 topic tags."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "answered", "archived", "deleted", "hidden"]
+        },
+        "isOneVoice": {
+          "type": "boolean"
+        },
+        "oneVoiceStatus": {
+          "type": "string",
+          "enum": ["none", "waiting", "answer_received", "delivered", "closed"]
+        },
+        "flagged": {
+          "type": "boolean"
+        },
+        "flagReason": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "answerCount": {
+          "type": "integer"
+        },
+        "topAnswerPreview": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "topAnswerType": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "authorId",
+        "title",
+        "body",
+        "category",
+        "questionType",
+        "tags",
+        "status",
+        "isOneVoice",
+        "oneVoiceStatus",
+        "flagged",
+        "flagReason",
+        "answerCount",
+        "topAnswerPreview",
+        "topAnswerType",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Answer": {
+      "title": "Answer",
+      "description": "Anonymous perspective or advice in response to a question.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "questionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "questionAuthorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "questionTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 220
+        },
+        "questionCategory": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "parentAnswerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "body": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 4000
+        },
+        "answerType": {
+          "type": "string",
+          "enum": [
+            "I Experienced This",
+            "My Advice",
+            "Another Perspective",
+            "What I Learned"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["published", "hidden", "deleted"]
+        },
+        "flagged": {
+          "type": "boolean"
+        },
+        "flagReason": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "qualityScore": {
+          "type": "integer"
+        },
+        "reactionCounts": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "questionId",
+        "questionAuthorId",
+        "questionTitle",
+        "questionCategory",
+        "authorId",
+        "parentAnswerId",
+        "body",
+        "answerType",
+        "status",
+        "flagged",
+        "flagReason",
+        "qualityScore",
+        "reactionCounts",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AnswerReaction": {
+      "title": "AnswerReaction",
+      "description": "User-scoped reaction record keyed as {answerId}_{reactionType}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "answerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reactionType": {
+          "type": "string",
+          "enum": [
+            "insightful",
+            "empathetic",
+            "thought_provoking",
+            "this_helped",
+            "thank_you",
+            "i_understand",
+            "i_needed_this",
+            "different_perspective"
+          ]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "userId", "answerId", "reactionType", "createdAt"]
+    },
+    "OneVoiceDelivery": {
+      "title": "OneVoiceDelivery",
+      "description": "Single-response delivery workflow for One Voice questions.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "questionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "askerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "responderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "answerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "answer_received", "delivered", "closed"]
+        },
+        "questionTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 220
+        },
+        "questionBody": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "questionCategory": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "questionType": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "answerBody": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "answerType": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "questionId",
+        "askerId",
+        "responderId",
+        "answerId",
+        "status",
+        "questionTitle",
+        "questionBody",
+        "questionCategory",
+        "questionType",
+        "answerBody",
+        "answerType",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "QuestionDraft": {
+      "title": "QuestionDraft",
+      "description": "Private question draft saved by the owner.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 220
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "questionType": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "tags": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "title",
+        "body",
+        "category",
+        "questionType",
+        "tags",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedQuestion": {
+      "title": "SavedQuestion",
+      "description": "Private bookmark of a question.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "questionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 220
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "status": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "questionId",
+        "title",
+        "body",
+        "category",
+        "status",
+        "createdAt"
+      ]
+    },
+    "SavedAnswer": {
+      "title": "SavedAnswer",
+      "description": "Private bookmark of an answer.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "answerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "answerType": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "questionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "questionTitle": {
+          "type": "string",
+          "maxLength": 220
+        },
+        "questionCategory": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "answerId",
+        "body",
+        "answerType",
+        "questionId",
+        "questionTitle",
+        "questionCategory",
+        "createdAt"
+      ]
+    },
+    "WisdomCollection": {
+      "title": "WisdomCollection",
+      "description": "User-curated private collection of saved answers.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "coverKey": {
+          "type": "string",
+          "enum": ["lantern", "horizon", "harbor", "sanctuary"]
+        },
+        "answerIds": {
+          "type": "array",
+          "description": "Up to 100 saved answer IDs."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "name",
+        "description",
+        "coverKey",
+        "answerIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "Private user notification for answers or One Voice deliveries.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "notificationType": {
+          "type": "string",
+          "enum": ["answer_received", "one_voice_delivered", "moderation_notice"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "relatedQuestionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "relatedAnswerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "isRead": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "senderId",
+        "notificationType",
+        "title",
+        "body",
+        "relatedQuestionId",
+        "relatedAnswerId",
+        "isRead",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Safety report submitted by a user for moderator review.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reporterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "contentType": {
+          "type": "string",
+          "enum": ["question", "answer"]
+        },
+        "contentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "Harassment",
+            "Hate or discrimination",
+            "Threats",
+            "Spam",
+            "Inappropriate content",
+            "Dangerous advice",
+            "Self-harm concerns",
+            "Other"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "reviewed", "dismissed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "reporterId",
+        "contentType",
+        "contentId",
+        "reason",
+        "description",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ModerationAction": {
+      "title": "ModerationAction",
+      "description": "Audit log of actions taken by moderators/admins.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "moderatorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reportId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "contentType": {
+          "type": "string",
+          "enum": ["question", "answer", "user"]
+        },
+        "contentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "action": {
+          "type": "string",
+          "enum": ["hide", "remove", "restore", "suspend_account", "dismiss_report"]
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "moderatorId",
+        "reportId",
+        "contentType",
+        "contentId",
+        "action",
+        "reason",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile documents (PII isolated)."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted moderator and administrator records."
+    },
+    "/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/Question" },
+      "description": "Anonymous public questions."
+    },
+    "/answers/{answerId}": {
+      "schema": { "$ref": "#/entities/Answer" },
+      "description": "Anonymous public answers."
+    },
+    "/users/{userId}/reactions/{reactionId}": {
+      "schema": { "$ref": "#/entities/AnswerReaction" },
+      "description": "Per-user reactions on answers."
+    },
+    "/oneVoiceDeliveries/{deliveryId}": {
+      "schema": { "$ref": "#/entities/OneVoiceDelivery" },
+      "description": "One Voice single-response delivery queue and status."
+    },
+    "/users/{userId}/drafts/{draftId}": {
+      "schema": { "$ref": "#/entities/QuestionDraft" },
+      "description": "Private saved question drafts."
+    },
+    "/users/{userId}/savedQuestions/{questionId}": {
+      "schema": { "$ref": "#/entities/SavedQuestion" },
+      "description": "Private bookmarked questions."
+    },
+    "/users/{userId}/savedAnswers/{answerId}": {
+      "schema": { "$ref": "#/entities/SavedAnswer" },
+      "description": "Private bookmarked answers."
+    },
+    "/users/{userId}/collections/{collectionId}": {
+      "schema": { "$ref": "#/entities/WisdomCollection" },
+      "description": "Private user-created collections of saved wisdom."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "Private user notifications."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Report" },
+      "description": "Community safety reports for moderation."
+    },
+    "/moderationActions/{actionId}": {
+      "schema": { "$ref": "#/entities/ModerationAction" },
+      "description": "Moderation audit log."
+    }
+  }
+}

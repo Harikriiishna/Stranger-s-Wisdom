@@ -84,18 +84,22 @@ export function SplashScreen() {
 export function OnboardingScreen() {
   const [step, setStep] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const navigate = useNavigate();
-  const { continueAnonymously } = useAuth();
+  const { loginWithGoogle } = useAuth();
   const slide = SLIDES[step];
   const Icon = slide.icon;
 
-  const handleGuestExplore = async () => {
+  const handleGoogleStart = async () => {
+    setAuthError(null);
     setBusy(true);
     try {
-      await continueAnonymously();
+      await loginWithGoogle();
       navigate('/home');
-    } catch {
-      navigate('/home');
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Unable to sign in with Google right now.'
+      );
     } finally {
       setBusy(false);
     }
@@ -184,24 +188,31 @@ export function OnboardingScreen() {
               </div>
             ) : (
               <div className="space-y-2.5">
+                {authError && (
+                  <p className="text-xs text-rose-500" role="alert">
+                    {authError}
+                  </p>
+                )}
                 <button
                   type="button"
-                  onClick={() => navigate('/signup')}
-                  className="w-full min-h-[46px] rounded-xl bg-cyan-600 dark:bg-cyan-500 px-5 py-3 text-sm font-semibold text-white dark:text-slate-950 hover:bg-cyan-500 transition-colors cursor-pointer"
+                  disabled={busy}
+                  onClick={handleGoogleStart}
+                  className="w-full min-h-[46px] rounded-xl bg-cyan-600 dark:bg-cyan-500 px-5 py-3 text-sm font-semibold text-white dark:text-slate-950 hover:bg-cyan-500 disabled:opacity-50 transition-colors cursor-pointer"
                 >
-                  Create Private Account
+                  {busy ? 'Signing in...' : 'Continue with Google'}
                 </button>
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={handleGuestExplore}
+                    onClick={() => navigate('/home')}
                     className="min-h-[44px] rounded-xl border border-slate-300 dark:border-indigo-800 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-indigo-950/60 cursor-pointer"
                   >
-                    {busy ? 'Starting...' : 'Enter Anonymously'}
+                    Explore Publicly
                   </button>
                   <button
                     type="button"
+                    disabled={busy}
                     onClick={() => navigate('/signin')}
                     className="min-h-[44px] rounded-xl border border-slate-300 dark:border-indigo-800 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-indigo-950/60 cursor-pointer"
                   >

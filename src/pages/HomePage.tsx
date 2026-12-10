@@ -15,7 +15,7 @@ import { formatTimeAgo, getGreeting } from '../lib/format';
 import type { QuestionCardItem } from '../types';
 
 export function HomePage() {
-  const { profile } = useAuth();
+  const { profile, authReady } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [actionError, setActionError] = useState<string | null>(null);
@@ -23,6 +23,7 @@ export function HomePage() {
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['home'],
     queryFn: questionsApi.home,
+    enabled: authReady,
   });
 
   const handleRefresh = useCallback(async () => {

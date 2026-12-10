@@ -171,16 +171,42 @@ export function CrisisSupportBanner({ resources }: { resources?: CrisisResources
 
 interface ErrorBoundaryState {
   hasError: boolean;
+  errorMessage: string | null;
+}
+
+function formatBoundaryError(err: unknown): string {
+  if (!(err instanceof Error)) {
+    return 'Something unexpected occurred. Your data remains safe.';
+  }
+  try {
+    const parsed = JSON.parse(err.message) as {
+      error?: string;
+      operationType?: string;
+      path?: string | null;
+    };
+    if (parsed && typeof parsed.error === 'string' && parsed.operationType) {
+      if (parsed.error.toLowerCase().includes('quota exceeded')) {
+        return 'Daily database quota exceeded. Please try again tomorrow after midnight Pacific.';
+      }
+      if (parsed.error.toLowerCase().includes('permission')) {
+        return `Permission denied while trying to ${parsed.operationType} (${parsed.path || 'database'}). Please sign in or check access permissions.`;
+      }
+      return parsed.error;
+    }
+  } catch {
+    // Non-JSON standard error
+  }
+  return err.message || 'Something unexpected occurred. Your data remains safe.';
 }
 
 export class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
   ErrorBoundaryState
 > {
-  state: ErrorBoundaryState = { hasError: false };
+  state: ErrorBoundaryState = { hasError: false, errorMessage: null };
 
-  static getDerivedStateFromError(): ErrorBoundaryState {
-    return { hasError: true };
+  static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
+    return { hasError: true, errorMessage: formatBoundaryError(error) };
   }
 
   render() {
@@ -189,9 +215,12 @@ export class AppErrorBoundary extends React.Component<
         <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#070B19] p-6">
           <div className="max-w-md w-full">
             <ErrorState
-              message="Something unexpected occurred. Your data remains safe."
+              message={
+                this.state.errorMessage ||
+                'Something unexpected occurred. Your data remains safe.'
+              }
               onRetry={() => {
-                this.setState({ hasError: false });
+                this.setState({ hasError: false, errorMessage: null });
                 window.location.href = '/';
               }}
             />
