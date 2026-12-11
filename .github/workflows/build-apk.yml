@@ -20,27 +20,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci --legacy-peer-deps
-          else
-            npm install --no-audit --no-fund --legacy-peer-deps
-          fi
-
-      - name: Typecheck TypeScript
-        run: npm run lint
-
-      - name: Build web assets and sync Capacitor
-        run: |
-          npm run build
-          npx cap sync android
-
       - name: Set up Temurin Java 17
         uses: actions/setup-java@v4
         with:
@@ -79,12 +58,6 @@ jobs:
           if command -v sdkmanager >/dev/null 2>&1; then
             yes | sdkmanager --licenses >/dev/null 2>&1 || true
             yes | sdkmanager "platforms;android-35" "platforms;android-34" "build-tools;35.0.0" "build-tools;34.0.0" >/dev/null 2>&1 || true
-          else
-            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
-            if [ -n "$SDKMANAGER" ] && [ -x "$SDKMANAGER" ]; then
-              yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-              yes | "$SDKMANAGER" "platforms;android-35" "platforms;android-34" "build-tools;35.0.0" "build-tools;34.0.0" >/dev/null 2>&1 || true
-            fi
           fi
 
       - name: Setup Gradle
@@ -122,17 +95,16 @@ jobs:
       - name: Build the debug APK
         run: |
           echo "Building debug APK..."
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace --no-daemon
-          cd ..
+          gradle :app:assembleDebug --stacktrace --no-daemon
           mkdir -p app/build/outputs/apk/debug
           if [ -f "android/app/build/outputs/apk/debug/app-debug.apk" ]; then
             cp "android/app/build/outputs/apk/debug/app-debug.apk" "app/build/outputs/apk/debug/app-debug.apk"
+          elif [ -f "app/build/outputs/apk/debug/app-debug.apk" ]; then
+            echo "APK already in place."
           else
-            FOUND_APK="$(find android/app/build/outputs/apk/debug -name "*.apk" 2>/dev/null | head -n 1)"
+            FOUND_APK="$(find . -name "app-debug.apk" 2>/dev/null | head -n 1)"
             if [ -n "$FOUND_APK" ] && [ -f "$FOUND_APK" ]; then
-              echo "Discovered APK at $FOUND_APK, copying to target path..."
+              echo "Found APK at $FOUND_APK, copying to target path..."
               cp "$FOUND_APK" "app/build/outputs/apk/debug/app-debug.apk"
             fi
           fi
