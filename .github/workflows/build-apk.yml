@@ -20,11 +20,32 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Temurin Java 17
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps
+          else
+            npm install --no-audit --no-fund --legacy-peer-deps
+          fi
+
+      - name: Typecheck TypeScript
+        run: npm run lint
+
+      - name: Build web assets and sync Capacitor
+        run: |
+          npm run build
+          npx cap sync android
+
+      - name: Set up Temurin Java 21
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
-          java-version: "17"
+          java-version: "21"
 
       - name: Verify Java environment
         run: |
@@ -50,20 +71,30 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
+        with:
+          packages: |
+            platforms;android-36
+            build-tools;36.0.0
+            platform-tools
 
       - name: Accept Android SDK licenses
         run: |
-          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "Using Android SDK at: $SDK_ROOT"
           echo "sdk.dir=$SDK_ROOT" > android/local.properties
           if command -v sdkmanager >/dev/null 2>&1; then
             yes | sdkmanager --licenses >/dev/null 2>&1 || true
-            yes | sdkmanager "platforms;android-35" "platforms;android-34" "build-tools;35.0.0" "build-tools;34.0.0" >/dev/null 2>&1 || true
+            yes | sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools" >/dev/null 2>&1 || true
+          else
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+            if [ -n "$SDKMANAGER" ] && [ -x "$SDKMANAGER" ]; then
+              yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+              yes | "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "platform-tools" >/dev/null 2>&1 || true
+            fi
           fi
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "9.3.1"
 
       - name: Create temporary debug keystore
         run: |
@@ -94,17 +125,18 @@ jobs:
 
       - name: Build the debug APK
         run: |
-          echo "Building debug APK..."
-          gradle :app:assembleDebug --stacktrace --no-daemon
+          echo "Building debug APK from android/ project..."
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace --no-daemon
+          cd ..
           mkdir -p app/build/outputs/apk/debug
           if [ -f "android/app/build/outputs/apk/debug/app-debug.apk" ]; then
             cp "android/app/build/outputs/apk/debug/app-debug.apk" "app/build/outputs/apk/debug/app-debug.apk"
-          elif [ -f "app/build/outputs/apk/debug/app-debug.apk" ]; then
-            echo "APK already in place."
           else
-            FOUND_APK="$(find . -name "app-debug.apk" 2>/dev/null | head -n 1)"
+            FOUND_APK="$(find android/app/build/outputs/apk/debug -name "*.apk" 2>/dev/null | head -n 1)"
             if [ -n "$FOUND_APK" ] && [ -f "$FOUND_APK" ]; then
-              echo "Found APK at $FOUND_APK, copying to target path..."
+              echo "Discovered APK at $FOUND_APK, copying to target path..."
               cp "$FOUND_APK" "app/build/outputs/apk/debug/app-debug.apk"
             fi
           fi
@@ -172,18 +204,18 @@ jobs:
           echo "Target Release Tag: $RELEASE_TAG"
           echo "Target Release Title: $RELEASE_TITLE"
 
-          cat << 'EOF' > release_notes.md
+          cat << EOF > release_notes.md
           ### Automated Debug APK Build
 
           This is an automatically generated debug APK built by GitHub Actions.
 
           - **Workflow Run Number:** #${{ github.run_number }}
           - **Run Attempt:** #${{ github.run_attempt }}
-          - **Commit SHA:** `${{ github.sha }}`
+          - **Commit SHA:** \`${{ github.sha }}\`
           - **Intended Use:** Testing and development verification
           - **Signing:** Signed with temporary debug keystore (not a Play Store production release)
 
-          Download `app-debug.apk` directly from the assets below.
+          Download \`app-debug.apk\` directly from the assets below.
           EOF
 
           gh release create "$RELEASE_TAG" "$APK_PATH" \
@@ -203,7 +235,7 @@ jobs:
           echo "=========================================="
           echo "       APK BUILD & DOWNLOAD SUMMARY       "
           echo "=========================================="
-          
+
           DIRECT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-debug.apk"
 
           if [ "$RELEASE_OUTCOME" = "success" ]; then
