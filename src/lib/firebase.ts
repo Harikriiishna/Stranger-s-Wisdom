@@ -1,10 +1,13 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  signInWithCredential,
   signInWithPopup,
   User,
+  type UserCredential,
 } from 'firebase/auth';
 import {
   doc,
@@ -13,12 +16,53 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
+interface NativeGoogleAuthPluginInterface {
+  signIn(options: { serverClientId: string }): Promise<{ idToken: string }>;
+  signOut(): Promise<void>;
+}
+
+const NativeGoogleAuth = registerPlugin<NativeGoogleAuthPluginInterface>('NativeGoogleAuth');
+
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId); /* CRITICAL: The app will break without this line */
 export const auth = getAuth(app);
 
 export const googleAuthProvider = new GoogleAuthProvider();
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
+
+export async function signInWithGoogleClient(): Promise<UserCredential> {
+  if (Capacitor.isNativePlatform()) {
+    const clientId = firebaseConfig.oAuthClientId;
+    if (!clientId) {
+      throw new Error('Google sign-in is missing its OAuth client configuration.');
+    }
+    const { idToken } = await NativeGoogleAuth.signIn({ serverClientId: clientId });
+    const credential = GoogleAuthProvider.credential(idToken);
+    return signInWithCredential(auth, credential);
+  }
+
+  try {
+    return await signInWithPopup(auth, googleAuthProvider);
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      throw new Error(
+        `Sign-in is blocked because "${host}" is not listed in Firebase Authorized Domains.`
+      );
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('Google sign-in was cancelled.');
+    }
+    throw err;
+  }
+}
+
+export async function clearNativeGoogleSession(): Promise<void> {
+  if (Capacitor.isNativePlatform()) {
+    await NativeGoogleAuth.signOut().catch(() => undefined);
+  }
+}
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/calendar',
@@ -109,6 +153,11 @@ export async function workspaceGoogleSignIn(forceConsent = false): Promise<{
   user: User;
   accessToken: string;
 }> {
+  if (Capacitor.isNativePlatform()) {
+    throw new Error(
+      'Google Workspace permissions must be granted in the web browser version of Stranger’s Wisdom.'
+    );
+  }
   try {
     isSigningIn = true;
     if (forceConsent) {

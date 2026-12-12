@@ -1,11 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   auth,
+  clearNativeGoogleSession,
   clearWorkspaceAccessToken,
-  googleAuthProvider,
   isFirestoreOfflineError,
+  signInWithGoogleClient,
 } from '../lib/firebase';
 import { ensureUserProfile } from '../lib/firestoreApi';
 import { profileApi } from '../lib/api';
@@ -148,7 +149,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [applyAndStoreProfile, syncCurrentFirebaseUser]);
 
   const loginWithGoogle = async () => {
-    const cred = await signInWithPopup(auth, googleAuthProvider);
+    const cred = await signInWithGoogleClient();
     const nextProfile = await ensureUserProfile(cred.user, theme);
     applyAndStoreProfile(nextProfile);
     setAuthReady(true);
@@ -158,6 +159,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = async () => {
     clearWorkspaceAccessToken();
+    await clearNativeGoogleSession();
     await signOut(auth).catch(() => undefined);
     await clearUserOfflineData();
     applyAndStoreProfile(null);
